@@ -333,7 +333,7 @@
                     <button type="button" class="toggle-chip scope-chip rounded-full px-3.5 py-1.5" data-field="author" aria-pressed="true">Author</button>
                     <button type="button" class="toggle-chip scope-chip rounded-full px-3.5 py-1.5" data-field="tags" aria-pressed="true">Tags</button>
                     <button type="button" class="toggle-chip scope-chip rounded-full px-3.5 py-1.5" data-field="content" aria-pressed="false"
-                            title="Description, personality, scenario, greetings and example messages. Slower: every card is read.">Content</button>
+                            title="Description, personality, scenario, greetings and example messages">Content</button>
                 </div>
 
                 <p id="searchError" class="hidden mt-3 text-sm text-red-400" role="alert"></p>
@@ -609,7 +609,10 @@
                 // Update results info
                 resultsInfo.classList.remove('hidden');
                 const seconds = data.took_ms >= 100 ? ` · ${(data.took_ms / 1000).toFixed(1)} s` : '';
-                resultCount.textContent = `Found ${data.total.toLocaleString()} character${data.total === 1 ? '' : 's'}${seconds}`;
+                // Without the search index every card is read for tag and content terms
+                const unindexed = data.indexed === false;
+                resultCount.textContent = `Found ${data.total.toLocaleString()} character${data.total === 1 ? '' : 's'}${seconds}${unindexed ? ' · search index not built' : ''}`;
+                resultCount.title = unindexed ? 'Searches are slow until the index is built: python build_search_index.py' : '';
 
                 // Render results with enhanced card design
                 results.innerHTML = data.results.map(char => `

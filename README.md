@@ -97,7 +97,15 @@ Start the services:
 docker compose up -d frontend
 ```
 
-### 3. Access the Frontend
+### 3. Build the Search Index
+
+One-time step (repeat it when the database changes), see [Search Index](#search-index):
+
+```bash
+docker compose exec frontend python build_search_index.py
+```
+
+### 4. Access the Frontend
 
 Open your browser and navigate to:
 - Local: `http://localhost:8080`
@@ -173,8 +181,26 @@ The search bar accepts plain words or a boolean expression:
   (`tag:^fem`, `name:"^(saber|rin)$"`). Quote patterns that contain spaces or parentheses.
 - Clicking a tag in a character's details searches for that tag; Shift+click adds it to the current search.
 
-Tag, content and regex searches read every card in the selected sources, so they are slower than a name/author search
-(the elapsed time is shown next to the result count). Picking a single source or adding a `name:`/`author:` condition narrows the scan.
+Searches need the [search index](#search-index) to be fast.
+
+## Search Index
+
+Searches run against a search index: one compact table (`card_search_index`) holding every card's
+name, author, tags and text, with trigram indexes. Build it once after the database is restored,
+and again whenever cards are added or changed:
+
+```bash
+docker compose exec frontend python build_search_index.py
+```
+
+- Building reads every card once and prints its progress; on a full archive expect it to take a while.
+  Indexing the card text is the slowest step. `--no-content-index` skips it (content searches then
+  scan the index table), `--work-mem 1GB` gives the index builds more memory.
+- The index needs disk space on the order of the cards' combined text (a few GB for a full archive); the script prints the final size.
+- The new index is built beside the old one and swapped in at the end, so searches keep working meanwhile.
+- **Without the index, searches still work but read the `definition` of every card for tag and content
+  terms, which takes minutes on a full archive** and will usually hit `SEARCH_TIMEOUT_MS`. The result
+  line shows "search index not built" in that case, and the API response has `"indexed": false`.
 
 ## API Usage
 
@@ -214,7 +240,8 @@ A search that exceeds `SEARCH_TIMEOUT_MS` returns HTTP 504.
   "page": 1,
   "per_page": 24,
   "pages": 42,
-  "took_ms": 180
+  "took_ms": 180,
+  "indexed": true
 }
 ```
 
@@ -250,8 +277,9 @@ The frontend queries these tables per platform:
 | risuai | risuai_character_def | card name (`definition`) | `author` |
 | nyaime | nyaime_character_def | card name (`definition`) | `author` |
 
-Tags and content are read from the `definition` column of every table
+Tags and content come from the `definition` column of every table
 (`data.tags` and the text fields under `data`, or the top level for V1 cards).
+`build_search_index.py` copies all of this into `card_search_index`, which is what searches read.
 
 Each table follows the pattern:
 - `{platform}_character` - Scraped metadata with JSON data
@@ -310,6 +338,7 @@ char-archive-small_frontend/
 └── small_front/                   # Frontend application
     ├── app.py                     # Flask API backend
     ├── search_query.py            # Search query parser and SQL generator
+    ├── build_search_index.py      # Builds the search index table (run once)
     ├── test_search_query.py       # Tests for the above (python -m unittest)
     ├── templates/
     │   └── index.html             # Tailwind CSS frontend

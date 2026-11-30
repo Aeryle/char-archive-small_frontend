@@ -17,6 +17,7 @@ The frontend is a Flask-based web application with a Tailwind CSS UI that provid
 small_front/
 ├── app.py              # Flask API backend
 ├── search_query.py     # Search query parser and SQL generator
+├── build_search_index.py  # Builds the search index table (run once)
 ├── templates/
 │   └── index.html      # Tailwind CSS frontend
 ├── requirements.txt    # Python dependencies
@@ -52,16 +53,28 @@ invalid regular expression, HTTP 504 when a search exceeds `SEARCH_TIMEOUT_MS` (
 
 #### How a search is executed
 
-`search_query.py` parses the query into a tree and compiles it to one parameterised `SELECT`
-per source, combined with `UNION ALL`:
+`search_query.py` parses the query into a tree and compiles it to parameterised SQL.
 
-- Name and author terms are `ILIKE` / `~*` conditions on plain columns.
-- Tag and content terms need the `definition` JSON. It is read once per row through a
-  `LATERAL` function scan and all terms work on that copy; tags are matched with
-  `jsonb_path_exists`, content with `LIKE` on the lower-cased card text.
-- There are no indexes behind tag, content or regex terms: they scan every row of the
-  selected sources, in parallel where PostgreSQL allows it. `app.py` adjusts a few planner
-  settings for the search transaction only so that the scan does run in parallel.
+**With the search index (normal operation).** `build_search_index.py` creates `card_search_index`,
+one row per card:
+
+| Column | Content |
+|--------|---------|
+| `source`, `id`, `author`, `name`, `image_hash`, `added`, `tagline` | What the result list shows |
+| `author_search` | Text that `author:` terms match (the path for Character Tavern) |
+| `tags` | One trimmed tag per line |
+| `content` | Lower-cased card text (description, personality, scenario, greetings, examples, notes, prompts) |
+
+`name`, `author_search`, `tags` and `content` each have a `pg_trgm` GIN index, so `ILIKE`, `LIKE`
+and regex terms, and `AND`/`OR` combinations of them, are answered from the indexes. A tag term is
+a per-line regex on `tags` (`(?n)^elf$`). The big source tables are not read at all.
+The table's comment holds the layout version; an index built by older code is ignored until rebuilt.
+
+**Without the index (fallback).** One `SELECT` per source table, combined with `UNION ALL`. Tag and
+content terms need the `definition` JSON, which is read once per row through a `LATERAL` function
+scan. Every card of the selected sources is read, so this is only workable on a small database;
+on a full archive it takes minutes. `app.py` adjusts a few planner settings for that transaction
+so the scan at least runs in parallel.
 
 #### Example Search Response
 
@@ -81,9 +94,12 @@ per source, combined with `UNION ALL`:
   "page": 1,
   "per_page": 24,
   "pages": 42,
-  "took_ms": 180
+  "took_ms": 180,
+  "indexed": true
 }
 ```
+
+`indexed` is `false` when the search index has not been built and the slow fallback was used.
 
 ### Frontend (index.html)
 
@@ -127,7 +143,8 @@ The frontend queries these tables:
 | risuai | risuai_character_def | card name (`definition`) | `author` |
 | nyaime | nyaime_character_def | card name (`definition`) | `author` |
 
-Tags and content are read from the `definition` column of every table.
+Tags and content come from the `definition` column of every table and are copied into
+`card_search_index` by `build_search_index.py`.
 
 ### Character Definition Structure
 
@@ -197,6 +214,11 @@ curl "http://100.108.69.91:8080/api/stats"
 ```
 
 ## Troubleshooting
+
+### Searches are slow or time out
+- Build the search index: `docker compose exec frontend python build_search_index.py`
+- Rebuild it after the database changes or after an update that changes the index layout
+- The result line shows "search index not built" when the slow fallback is in use
 
 ### Search returns no results
 - Check database connection in logs

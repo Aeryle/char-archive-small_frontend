@@ -4,7 +4,8 @@ Turns a search string such as
 
     (elf OR fairy) AND tag:fantasy -name:alter "long ears"
 
-into a parameterised SQL predicate for each source table.
+into parameterised SQL, either against the search index table or (when that
+has not been built) against the source tables directly.
 
 Syntax
 ------
@@ -338,23 +339,29 @@ def normalize_fields(value):
 # SQL generation
 # --------------------------------------------------------------------------
 #
-# Table columns are referenced through the alias "r". Card data lives in the
-# large `definition` JSON column, under "data" (V2 cards) or at the top level
-# (V1 cards). Reading that column is by far the most expensive part of a
-# search, so a query that needs it reads it once per row through a LATERAL
-# function scan and every term then works on that in-memory copy:
+# A search runs in one of two ways:
 #
-#     FROM <table> r
-#     CROSS JOIN LATERAL COALESCE(r.definition->'data', r.definition) AS x(d)
-#     CROSS JOIN LATERAL lower(concat_ws(...x.d fields...)) AS c(content)
+# * Against the search index (INDEX_TABLE): one compact table, built once by
+#   build_search_index.py, holding every card's name, author, tags and text.
+#   This is the fast path; nothing in the big source tables is read.
 #
-# Conditions on plain columns are still applied to the table scan first, so
-# cards are only read for rows that pass them, and because nothing here needs a
-# subquery the scan can run on parallel workers.
+# * Directly against the source tables, when the index has not been built.
+#   Tags and content then have to be dug out of the large `definition` JSON
+#   column of every row, which is slow on anything but a small archive.
 #
-# In the templates below "{d}" stands for the card's data object and "{c}" for
-# its searchable text.
+# Both share the predicate compiler below; a "target" describes what the terms
+# of a query are matched against. Table columns are referenced through the
+# alias "r". In the direct templates "{d}" stands for the card's data object
+# and "{c}" for its searchable text.
 
+INDEX_TABLE = 'card_search_index'
+# Stored as the table's comment. Bump when the layout or contents change so an
+# index built by older code is ignored until it is rebuilt.
+INDEX_VERSION = '1'
+# Text columns that get a trigram index (when pg_trgm is available).
+INDEX_TRIGRAM_COLUMNS = ('name', 'author_search', 'tags', 'content')
+
+# Card data: under "data" for V2 cards, at the top level for V1 cards.
 _D_INLINE = "COALESCE(r.definition->'data', r.definition)"
 
 _CONTENT_KEYS = (
@@ -373,14 +380,26 @@ _TAGS = (
     " ELSE ({d}->'tags')::jsonb END)"
 )
 
+# Tags as text for the index: one trimmed tag per line, NULL when there are none.
+_TAGS_TEXT = (
+    "(SELECT string_agg(btrim(translate(e.v #>> '{}', E'\\r\\n\\t', '   ')), E'\\n')"
+    " FROM jsonb_array_elements(CASE jsonb_typeof(({d}->'tags')::jsonb)"
+    " WHEN 'array' THEN ({d}->'tags')::jsonb"
+    " WHEN 'string' THEN to_jsonb(string_to_array({d}->>'tags', ','))"
+    " ELSE '[]'::jsonb END) AS e(v)"
+    " WHERE jsonb_typeof(e.v) = 'string'"
+    " AND btrim(translate(e.v #>> '{}', E'\\r\\n\\t', '   ')) <> '')"
+)
+
 _DESCRIPTION = "LEFT({d}->>'description', 150)"
 
 
-def _source(table, id, author, name, tagline, name_search, author_search, content_extra=()):
+def _source(table, id, author, name, tagline, author_search, content_extra=()):
     return {
         'table': table,
+        # Shown in results. The name is also what name: terms search.
         'id': id, 'author': author, 'name': name, 'tagline': tagline,
-        'search': {'name': name_search, 'author': author_search},
+        'author_search': author_search,  # what author: terms search (may be empty)
         'content_extra': content_extra,  # plain-text columns that count as content
     }
 
@@ -390,26 +409,26 @@ SOURCES = {
         'chub_character_def',
         id='r.id::text', author='r.author', name='r.name',
         tagline=f"COALESCE({_DESCRIPTION}, '')",
-        name_search=('r.name',), author_search=('r.author',),
+        author_search=('r.author',),
     ),
     'generic': _source(
         'generic_character_def',
         id='r.card_data_hash', author="''", name='r.name',
         tagline=f"COALESCE({_DESCRIPTION}, LEFT(r.tagline, 150), '')",
-        name_search=('r.name',), author_search=(),
+        author_search=(),
         content_extra=('r.tagline',),
     ),
     'booru': _source(
         'booru_character_def',
         id='r.id::text', author='r.author', name='r.name',
         tagline=f"COALESCE({_DESCRIPTION}, '')",
-        name_search=('r.name',), author_search=('r.author',),
+        author_search=('r.author',),
     ),
     'webring': _source(
         'webring_character_def',
         id='r.card_data_hash', author='r.author', name='r.name',
         tagline=f"COALESCE({_DESCRIPTION}, LEFT(r.tagline, 150), '')",
-        name_search=('r.name',), author_search=('r.author',),
+        author_search=('r.author',),
         content_extra=('r.tagline',),
     ),
     'char_tavern': _source(
@@ -417,7 +436,7 @@ SOURCES = {
         id='r.path', author="''", name='r.path',
         tagline=f"COALESCE({_DESCRIPTION}, '')",
         # The path ("author/character") is the only name/author text on this table.
-        name_search=('r.path',), author_search=('r.path',),
+        author_search=('r.path',),
     ),
     # These two tables have no name column; the name only exists in the card.
     'risuai': _source(
@@ -425,17 +444,25 @@ SOURCES = {
         id='r.id::text', author='r.author',
         name="COALESCE(NULLIF({d}->>'name', ''), r.author)",
         tagline=f"COALESCE({_DESCRIPTION}, '')",
-        name_search=("{d}->>'name'",), author_search=('r.author',),
+        author_search=('r.author',),
     ),
     'nyaime': _source(
         'nyaime_character_def',
         id='r.id::text', author='r.author',
         name="COALESCE(NULLIF({d}->>'name', ''), r.author)",
         tagline=f"COALESCE({_DESCRIPTION}, '')",
-        name_search=("{d}->>'name'",), author_search=('r.author',),
+        author_search=('r.author',),
     ),
 }
 
+
+def _content_expr(spec):
+    """All of a card's searchable text as one string (uses the x.d data object)."""
+    return "concat_ws(E'\\n', " + ', '.join(
+        [f"x.d->>'{key}'" for key in _CONTENT_KEYS] + list(spec['content_extra'])) + ")"
+
+
+# ---- predicates -----------------------------------------------------------
 
 def _like_escape(text):
     return text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
@@ -455,28 +482,29 @@ def _glob_to_regex(parts):
                    for part in parts)
 
 
-def _text_predicate(expr, term, regex):
-    """Match a term against a short text column (name, author)."""
+def _text_predicate(expr, term, regex, trimmed):
+    """Match a term against a short text value (name, author)."""
     if regex:
         return f"{expr} ~* %s", [term.text]
     if term.glob is not None:
         # A wildcard pattern has to match the whole value.
-        return f"btrim({expr}) ILIKE %s", [_glob_to_like(term.glob)]
+        value = expr if trimmed else f"btrim({expr})"
+        return f"{value} ILIKE %s", [_glob_to_like(term.glob)]
     return f"{expr} ILIKE %s", [f'%{_like_escape(term.text)}%']
 
 
-def _content_predicate(term, regex):
-    """Match a term anywhere in the card text ("{c}", already lower-cased unless regex)."""
+def _content_predicate(expr, term, regex):
+    """Match a term anywhere in the card text (lower-cased, except in a direct regex search)."""
     if regex:
-        return "{c} ~* %s", [term.text]
+        return f"{expr} ~* %s", [term.text]
     pattern = _glob_to_like(term.glob) if term.glob is not None else _like_escape(term.text)
-    return "{c} LIKE lower(%s)", [f'%{pattern}%']
+    return f"{expr} LIKE lower(%s)", [f'%{pattern}%']
 
 
-def _tag_predicate(term, regex):
-    """Match a term against each of the card's tags (whole tag, case-insensitive).
+def _json_tag_predicate(term, regex):
+    """Match a term against each tag of the card's JSON tag list.
 
-    Tags are compared with surrounding whitespace ignored.
+    A tag is matched as a whole, ignoring case and surrounding whitespace.
     """
     tags = _TAGS
     if regex:
@@ -494,25 +522,57 @@ def _tag_predicate(term, regex):
     return f"jsonb_path_exists({tags}, %s::jsonpath)", [path]
 
 
-def _field_predicates(field, term, spec, regex):
-    """Yield (sql, params) for one term against one field of one source."""
-    if field == 'tags':
-        yield _tag_predicate(term, regex)
-    elif field == 'content':
-        yield _content_predicate(term, regex)
+def _per_line(pattern):
+    """Make a regex newline-sensitive: ^ and $ match per line and . stays on a line."""
+    options = re.match(r'\(\?([a-z]*)\)', pattern)
+    if options:
+        return '(?n' + options.group(1).replace('n', '') + ')' + pattern[options.end():]
+    return '(?n)' + pattern
+
+
+def _indexed_tag_predicate(term, regex):
+    """Match a term against the index's tag text, which has one trimmed tag per line."""
+    if regex:
+        pattern = _per_line(term.text)
+    elif term.glob is not None:
+        pattern = '(?n)^' + _glob_to_regex(term.glob) + '$'
     else:
-        for expr in spec['search'][field]:
-            yield _text_predicate(expr, term, regex)
+        pattern = '(?n)^' + _regex_escape(term.text.strip()) + '$'
+    return "r.tags ~* %s", [pattern]
 
 
-def _compile(node, spec, fields, regex):
-    """Compile a tree into (sql, params), leaving "{d}" and "{c}" as placeholders."""
+def _direct_target(spec):
+    return {
+        'name': (spec['name'],), 'author': spec['author_search'], 'trimmed': False,
+        'tags': _json_tag_predicate, 'content': '{c}',
+    }
+
+
+_INDEX_TARGET = {
+    'name': ('r.name',), 'author': ('r.author_search',), 'trimmed': True,
+    'tags': _indexed_tag_predicate, 'content': 'r.content',
+}
+
+
+def _field_predicates(field, term, target, regex):
+    """Yield (sql, params) for one term against one field."""
+    if field == 'tags':
+        yield target['tags'](term, regex)
+    elif field == 'content':
+        yield _content_predicate(target['content'], term, regex)
+    else:
+        for expr in target[field]:
+            yield _text_predicate(expr, term, regex, target['trimmed'])
+
+
+def _compile(node, target, fields, regex):
+    """Compile a tree into (sql, params)."""
     kind = node[0]
     if kind == 'term':
         term = node[1]
         parts = []
         for field in ((term.field,) if term.field else fields):
-            parts.extend(_field_predicates(field, term, spec, regex))
+            parts.extend(_field_predicates(field, term, target, regex))
         if not parts:
             return 'FALSE', []      # this source has nothing to match the term against
         if len(parts) == 1:
@@ -520,19 +580,59 @@ def _compile(node, spec, fields, regex):
         return ('(' + ' OR '.join(sql for sql, _ in parts) + ')',
                 [p for _, params in parts for p in params])
     if kind == 'not':
-        sql, params = _compile(node[1], spec, fields, regex)
+        sql, params = _compile(node[1], target, fields, regex)
         # COALESCE: a NULL column does not match, so its negation does.
         return f"NOT COALESCE({sql}, FALSE)", params
-    compiled = [_compile(child, spec, fields, regex) for child in node[1]]
+    compiled = [_compile(child, target, fields, regex) for child in node[1]]
     joiner = ' AND ' if kind == 'and' else ' OR '
     return ('(' + joiner.join(sql for sql, _ in compiled) + ')',
             [p for _, params in compiled for p in params])
 
 
-def build_source_query(source, node, fields=DEFAULT_FIELDS, regex=False):
-    """Build the SELECT for one source. Returns (sql, params)."""
+# ---- searching the index --------------------------------------------------
+
+def build_index_query(node, sources, fields=DEFAULT_FIELDS, regex=False):
+    """Build the SELECT against the search index. Returns (sql, params)."""
+    where, params = _compile(node, _INDEX_TARGET, fields, regex)
+    sql = (
+        "SELECT r.id, r.author, r.name, r.image_hash, r.added, r.source, r.tagline "
+        f"FROM {INDEX_TABLE} r WHERE "
+    )
+    if set(sources) != set(SOURCES):
+        return f"{sql}r.source = ANY(%s) AND {where}", [list(sources)] + params
+    return sql + where, params
+
+
+def index_rows_query(source):
+    """SELECT that produces the index rows of one source (source table alias: r)."""
     spec = SOURCES[source]
-    where, params = _compile(node, spec, fields, regex)
+    author_search = f"btrim({spec['author_search'][0]})" if spec['author_search'] else 'NULL::text'
+    return (
+        f"SELECT '{source}'::text AS source, {spec['id']} AS id, {spec['author']} AS author, "
+        f"{author_search} AS author_search, btrim({spec['name']}) AS name, "
+        f"r.image_hash, r.added, {spec['tagline']} AS tagline, "
+        f"{_TAGS_TEXT} AS tags, lower({_content_expr(spec)}) AS content "
+        f"FROM {spec['table']} r CROSS JOIN LATERAL {_D_INLINE} AS x(d)"
+    ).replace('{d}', 'x.d')
+
+
+# ---- searching the source tables directly ---------------------------------
+#
+# Reading `definition` is by far the most expensive part, so a query that
+# needs it reads it once per row through a LATERAL function scan and every
+# term then works on that in-memory copy:
+#
+#     FROM <table> r
+#     CROSS JOIN LATERAL COALESCE(r.definition->'data', r.definition) AS x(d)
+#     CROSS JOIN LATERAL lower(concat_ws(...x.d fields...)) AS c(content)
+#
+# Conditions on plain columns are still applied to the table scan first, and
+# because nothing here needs a subquery the scan can run on parallel workers.
+
+def build_source_query(source, node, fields=DEFAULT_FIELDS, regex=False):
+    """Build the direct SELECT for one source. Returns (sql, params)."""
+    spec = SOURCES[source]
+    where, params = _compile(node, _direct_target(spec), fields, regex)
     needs_content = '{c}' in where
     needs_data = needs_content or '{d}' in where
 
@@ -547,8 +647,7 @@ def build_source_query(source, node, fields=DEFAULT_FIELDS, regex=False):
 
     joins = f" CROSS JOIN LATERAL {_D_INLINE} AS x(d)"
     if needs_content:
-        content = "concat_ws(E'\\n', " + ', '.join(
-            [f"x.d->>'{key}'" for key in _CONTENT_KEYS] + list(spec['content_extra'])) + ")"
+        content = _content_expr(spec)
         if not regex:
             # Lower-case once per row instead of once per term. Byte-wise ("C")
             # lower-casing is several times faster and gives the same matches
@@ -561,7 +660,7 @@ def build_source_query(source, node, fields=DEFAULT_FIELDS, regex=False):
 
 
 def build_search_query(node, sources, fields=DEFAULT_FIELDS, regex=False):
-    """Build the UNION ALL over the given sources. Returns (sql, params)."""
+    """Build the direct UNION ALL over the given sources. Returns (sql, params)."""
     parts, params = [], []
     for source in sources:
         sql, source_params = build_source_query(source, node, fields, regex)

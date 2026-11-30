@@ -6,8 +6,9 @@ Run from this directory with:  python -m unittest test_search_query
 import unittest
 
 from search_query import (
-    ANY, ONE, SOURCES, QueryError, Term,
-    build_search_query, build_source_query, normalize_fields, parse,
+    ANY, INDEX_TABLE, ONE, SOURCES, QueryError, Term,
+    build_index_query, build_search_query, build_source_query, index_rows_query,
+    normalize_fields, parse,
 )
 
 
@@ -88,7 +89,9 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(normalize_fields('bogus'), ('name', 'author', 'tags'))
 
 
-class SqlTest(unittest.TestCase):
+class DirectSqlTest(unittest.TestCase):
+    """Queries against the source tables (no search index)."""
+
     def build(self, query, source='chub', fields=('name', 'author', 'tags'), regex=False):
         return build_source_query(source, parse(query, regex), fields, regex)
 
@@ -154,6 +157,71 @@ class SqlTest(unittest.TestCase):
         self.assertEqual(sql.count('%s'), len(params))
         self.assertEqual(params[0], '%a%')
         self.assertEqual(params[2], '%a%')
+
+
+class IndexSqlTest(unittest.TestCase):
+    """Queries against the search index table."""
+
+    ALL = list(SOURCES)
+
+    def build(self, query, sources=None, fields=('name', 'author', 'tags'), regex=False):
+        return build_index_query(parse(query, regex), sources or self.ALL, fields, regex)
+
+    def test_placeholders_match_params(self):
+        for query, regex in [('elf', False), ('(a OR tag:b*) -content:"c d" author:e?', False),
+                             ('tag:^a content:b|c name:d', True)]:
+            with self.subTest(query=query):
+                sql, params = self.build(query, fields=('name', 'author', 'tags', 'content'), regex=regex)
+                self.assertEqual(sql.count('%s'), len(params))
+                self.assertIn(f'FROM {INDEX_TABLE} r', sql)
+                self.assertNotIn('definition', sql)
+
+    def test_plain_term_searches_selected_fields(self):
+        sql, params = self.build('elf')
+        self.assertTrue(sql.endswith(
+            'WHERE (r.name ILIKE %s OR r.author_search ILIKE %s OR r.tags ~* %s)'))
+        self.assertEqual(params, ['%elf%', '%elf%', '(?n)^elf$'])
+
+    def test_source_filter(self):
+        sql, params = self.build('name:a', sources=['booru'])
+        self.assertIn('r.source = ANY(%s) AND', sql)
+        self.assertEqual(params, [['booru'], '%a%'])
+        sql, _ = self.build('name:a')
+        self.assertNotIn('r.source', sql.split('WHERE')[1])
+
+    def test_tags_match_one_whole_line(self):
+        _, params = self.build('tag:" C++ (x) "')
+        self.assertEqual(params, [r'(?n)^C\+\+ \(x\)$'])
+        _, params = self.build('tag:a*b?')
+        self.assertEqual(params, ['(?n)^a.*b.$'])
+        _, params = self.build('tag:^fem', regex=True)
+        self.assertEqual(params, ['(?n)^fem'])
+        _, params = self.build('tag:"(?i)^fem"', regex=True)
+        self.assertEqual(params, ['(?ni)^fem'])
+
+    def test_wildcard_needs_no_trim(self):
+        sql, params = self.build('name:sab* author:b?b')
+        self.assertIn('r.name ILIKE %s', sql)
+        self.assertNotIn('btrim', sql)
+        self.assertEqual(params, ['sab%', 'b_b'])
+
+    def test_content(self):
+        sql, params = self.build('content:"Long Ears" content:a*b')
+        self.assertEqual(sql.count('r.content LIKE lower(%s)'), 2)
+        self.assertEqual(params, ['%Long Ears%', '%a%b%'])
+        sql, params = self.build('content:a.b', regex=True)
+        self.assertIn('r.content ~* %s', sql)
+
+    def test_index_rows_cover_every_source(self):
+        columns = None
+        for source, spec in SOURCES.items():
+            with self.subTest(source=source):
+                sql = index_rows_query(source)
+                self.assertIn(f"FROM {spec['table']} r", sql)
+                self.assertNotIn('{d}', sql)
+                names = [part.split()[0].rstrip(',') for part in sql.split(' AS ')[1:]]
+                columns = columns or names
+                self.assertEqual(names, columns)
 
 
 if __name__ == '__main__':

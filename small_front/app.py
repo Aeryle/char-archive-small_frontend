@@ -8,7 +8,8 @@ from psycopg2.extras import RealDictCursor
 from pathlib import Path
 
 from search_query import (
-    SOURCES, QueryError, build_search_query, iter_terms, normalize_fields, parse
+    INDEX_TABLE, INDEX_VERSION, SOURCES, QueryError,
+    build_index_query, build_search_query, iter_terms, normalize_fields, parse
 )
 
 app = Flask(__name__)
@@ -80,27 +81,34 @@ def search():
     if tree is None or not sources:
         return jsonify(empty)
 
-    union_sql, params = build_search_query(tree, sources, fields, regex)
     started = time.monotonic()
     conn = None
+    indexed = False
 
     try:
         conn = get_db_connection()
         cur = conn.cursor()
 
-        # Settings for this transaction only. Content, tag and regex searches scan
-        # every card, so bound how long one may run. The planner cannot see how
-        # selective the card predicates are and assumes every row matches, which
-        # leads it to two bad choices that these settings rule out: it prices
-        # handing rows back from parallel workers out of reach (so no parallel
-        # scan), and it caches each card's text in a Memoize node that never hits.
-        settings = {
-            'statement_timeout': str(SEARCH_TIMEOUT_MS),
-            'parallel_setup_cost': '0',
-            'parallel_tuple_cost': '0',
-        }
-        if conn.server_version >= 140000:
-            settings['enable_memoize'] = 'off'
+        # Use the search index if build_search_index.py has built a current one;
+        # otherwise fall back to reading the source tables directly (slow).
+        cur.execute("SELECT obj_description(to_regclass(%s), 'pg_class') AS version", (INDEX_TABLE,))
+        indexed = cur.fetchone()['version'] == INDEX_VERSION
+        if indexed:
+            matches_sql, params = build_index_query(tree, sources, fields, regex)
+        else:
+            matches_sql, params = build_search_query(tree, sources, fields, regex)
+
+        # Settings for this transaction only: bound how long a search may run.
+        settings = {'statement_timeout': str(SEARCH_TIMEOUT_MS)}
+        if not indexed:
+            # Reading cards straight from the source tables, the planner cannot see
+            # how selective the predicates are and assumes every row matches. That
+            # leads it to two bad choices that these settings rule out: it prices
+            # handing rows back from parallel workers out of reach (so no parallel
+            # scan), and it caches each card's text in a Memoize node that never hits.
+            settings.update(parallel_setup_cost='0', parallel_tuple_cost='0')
+            if conn.server_version >= 140000:
+                settings['enable_memoize'] = 'off'
         cur.execute(
             'SELECT ' + ', '.join(['set_config(%s, %s, true)'] * len(settings)),
             [value for item in settings.items() for value in item]
@@ -112,11 +120,11 @@ def search():
             cur.execute('SELECT ' + ', '.join(["'' ~* %s"] * len(patterns)), patterns)
 
         # One scan yields both the total and the requested page. The CTE is
-        # materialized so the matching runs as its own (parallel) step; left
-        # inline, the planner sorts every row first and then matches them serially.
+        # materialized so the matching runs as its own step; left inline, the
+        # planner may sort every row first and only then match them one by one.
         # The LEFT JOIN keeps the total even when the page is past the last one.
         cur.execute(f"""
-            WITH hits AS MATERIALIZED ({union_sql})
+            WITH hits AS MATERIALIZED ({matches_sql})
             SELECT total.total_count, page.*
             FROM (SELECT COUNT(*) AS total_count FROM hits) total
             LEFT JOIN (
@@ -140,10 +148,13 @@ def search():
         detail = (e.diag.message_primary or str(e)).strip()
         return jsonify({'error': f'Invalid regular expression: {detail.split(": ", 1)[-1]}'}), 400
     except psycopg2.errors.QueryCanceled:
-        return jsonify({
-            'error': f'Search took longer than {SEARCH_TIMEOUT_MS / 1000:g}s and was stopped. '
-                     'Try a narrower query, a single source, or search fewer fields.'
-        }), 504
+        message = f'Search took longer than {SEARCH_TIMEOUT_MS / 1000:g}s and was stopped. '
+        if indexed:
+            message += 'Try a narrower query or a single source.'
+        else:
+            message += ('The search index has not been built, so every card had to be read. '
+                        'Build it once with: python build_search_index.py (see the README).')
+        return jsonify({'error': message}), 504
     except Exception as e:
         print(f"Database error: {e}")
         return jsonify({'error': str(e)}), 500
@@ -157,7 +168,8 @@ def search():
         'page': page,
         'per_page': per_page,
         'pages': (total + per_page - 1) // per_page,
-        'took_ms': round((time.monotonic() - started) * 1000)
+        'took_ms': round((time.monotonic() - started) * 1000),
+        'indexed': indexed
     })
 
 @app.route('/api/character/<source>/<path:char_id>')
