@@ -7,7 +7,9 @@ A Flask-based web application for searching and downloading character cards from
 
 ## Features
 
-- **Full-text search** across all character sources (Chub, JanitorAI, RisuAI, Character Tavern, Booru, Webring, Generic)
+- **Search** across all character sources (Chub, JanitorAI, RisuAI, Character Tavern, Booru, Webring, Generic) by name, author, tags and card content
+- **Boolean queries** with `AND` / `OR` / `NOT` and parentheses, e.g. `(elf OR fairy) AND tag:fantasy`
+- **Wildcards** (`*`, `?`) and an optional **regex mode**
 - **Character card previews** with lazy-loaded images
 - **Detailed character modal** showing tags, description, and first message
 - **Card downloads** in PNG format with embedded character data
@@ -59,6 +61,7 @@ DB_NAME=char_archive          # Database name
 DB_USER=char_archive          # Database user
 DB_PASSWORD=your_password     # Database password
 ARCHIVE_PATH=/archive         # Path to archive images
+SEARCH_TIMEOUT_MS=60000       # Optional: longest a search query may run (default 60s)
 ```
 
 ### 2. Run with Docker Compose
@@ -144,19 +147,55 @@ docker compose build frontend && docker compose up -d frontend
 docker compose logs -f frontend
 ```
 
+## Search Syntax
+
+The search bar accepts plain words or a boolean expression:
+
+| Query | Matches |
+|-------|---------|
+| `elf fairy` | Both terms (`AND` is implicit) |
+| `elf OR fairy` | Either term |
+| `(elf OR fairy) AND (fantasy OR magic)` | Grouped conditions |
+| `-elf`, `NOT elf` | Excludes a term or a group |
+| `"dark elf"` | A phrase, matched literally |
+| `tag:fantasy`, `name:saber`, `author:anon`, `content:"long ears"` | One field only |
+| `tag:(elf OR fairy)` | A field applied to a whole group |
+| `sab*`, `s?ber` | Wildcards: `*` any text, `?` one character |
+
+- Operators are case-insensitive (`or` works); `&` and `|` are also accepted. `AND` binds tighter than `OR`.
+- A term without a `field:` prefix is matched against the fields selected under **Search in**
+  (Name, Author, Tags by default; Content is opt-in). The selection is remembered in the browser.
+- **Names and authors** match partial text. **Tags** match the whole tag, ignoring case and surrounding spaces.
+  **Content** is the card text: description, personality, scenario, greetings, example messages, creator notes and prompts.
+- A wildcard pattern must match the whole name, author or tag (`sab*` = starts with "sab"); in content it can match anywhere.
+  Quote a term or escape the character (`who\?`) to search for a literal `*` or `?`.
+- The **`.*`** button turns on regex mode: every term is a case-insensitive PostgreSQL regular expression
+  (`tag:^fem`, `name:"^(saber|rin)$"`). Quote patterns that contain spaces or parentheses.
+- Clicking a tag in a character's details searches for that tag; Shift+click adds it to the current search.
+
+Tag, content and regex searches read every card in the selected sources, so they are slower than a name/author search
+(the elapsed time is shown next to the result count). Picking a single source or adding a `name:`/`author:` condition narrows the scan.
+
 ## API Usage
 
 ### Search Characters
 
 ```bash
 curl "http://localhost:8080/api/search?q=test&source=chub&page=1&per_page=24"
+curl -G "http://localhost:8080/api/search" --data-urlencode 'q=(elf OR fairy) AND tag:fantasy' -d fields=name,tags
 ```
 
 **Parameters:**
-- `q` (required): Search query
+- `q` (required): Search query (see [Search Syntax](#search-syntax))
 - `source` (optional): Filter by source (chub, generic, booru, webring, char_tavern, risuai, nyaime, all)
 - `page` (optional): Page number (default: 1)
-- `per_page` (optional): Results per page (default: 24)
+- `per_page` (optional): Results per page (default: 24, maximum: 100)
+- `fields` (optional): Comma-separated fields that terms without a `field:` prefix are matched against:
+  `name`, `author`, `tags`, `content` (default: `name,author,tags`)
+- `regex` (optional): `1` to treat every term as a regular expression
+
+A query that cannot be parsed, or an invalid regular expression, returns HTTP 400 with `{"error": "..."}`.
+A search that exceeds `SEARCH_TIMEOUT_MS` returns HTTP 504.
 
 **Response:**
 ```json
@@ -174,7 +213,8 @@ curl "http://localhost:8080/api/search?q=test&source=chub&page=1&per_page=24"
   "total": 1000,
   "page": 1,
   "per_page": 24,
-  "pages": 42
+  "pages": 42,
+  "took_ms": 180
 }
 ```
 
@@ -200,15 +240,18 @@ curl "http://localhost:8080/api/stats"
 
 The frontend queries these tables per platform:
 
-| Source | Table | Searchable Columns |
-|--------|-------|-------------------|
-| chub | chub_character_def | name, author |
-| generic | generic_character_def | name |
-| booru | booru_character_def | name, author |
-| webring | webring_character_def | name, author |
-| char_tavern | char_tavern_character_def | path |
-| risuai | risuai_character_def | author |
-| nyaime | nyaime_character_def | author |
+| Source | Table | Name | Author |
+|--------|-------|------|--------|
+| chub | chub_character_def | `name` | `author` |
+| generic | generic_character_def | `name` | - |
+| booru | booru_character_def | `name` | `author` |
+| webring | webring_character_def | `name` | `author` |
+| char_tavern | char_tavern_character_def | `path` | `path` |
+| risuai | risuai_character_def | card name (`definition`) | `author` |
+| nyaime | nyaime_character_def | card name (`definition`) | `author` |
+
+Tags and content are read from the `definition` column of every table
+(`data.tags` and the text fields under `data`, or the top level for V1 cards).
 
 Each table follows the pattern:
 - `{platform}_character` - Scraped metadata with JSON data
@@ -266,6 +309,8 @@ char-archive-small_frontend/
 │   └── FILE_STRUCTURE.md          # Image storage layout
 └── small_front/                   # Frontend application
     ├── app.py                     # Flask API backend
+    ├── search_query.py            # Search query parser and SQL generator
+    ├── test_search_query.py       # Tests for the above (python -m unittest)
     ├── templates/
     │   └── index.html             # Tailwind CSS frontend
     ├── requirements.txt           # Python dependencies

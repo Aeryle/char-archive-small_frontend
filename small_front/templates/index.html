@@ -209,6 +209,39 @@
             background: linear-gradient(to top, rgba(10, 10, 12, 0.9) 0%, rgba(10, 10, 12, 0) 50%);
         }
 
+        /* Search option toggles (field chips, regex button) */
+        .toggle-chip {
+            border: 1px solid #2a2a32;
+            background: rgba(10, 10, 12, 0.6);
+            color: #9ca3af;
+            transition: all 0.2s ease;
+        }
+        .toggle-chip:hover {
+            border-color: rgba(139, 92, 246, 0.4);
+            color: #e5e7eb;
+        }
+        .toggle-chip[aria-pressed="true"],
+        .toggle-chip[aria-expanded="true"] {
+            border-color: rgba(139, 92, 246, 0.6);
+            background: rgba(139, 92, 246, 0.18);
+            color: #ddd6fe;
+        }
+        .toggle-chip:focus-visible {
+            outline: 2px solid rgba(139, 92, 246, 0.7);
+            outline-offset: 2px;
+        }
+
+        /* Syntax help */
+        .syntax-help code {
+            background: #0a0a0c;
+            border: 1px solid #2a2a32;
+            border-radius: 6px;
+            padding: 1px 6px;
+            color: #ddd6fe;
+            font-size: 0.8rem;
+            white-space: nowrap;
+        }
+
         /* Pulse animation for stats */
         .pulse-subtle {
             animation: pulseSub 3s ease-in-out infinite;
@@ -242,18 +275,32 @@
                     <h2 class="text-lg sm:text-xl text-gray-300 font-medium">Find your perfect character</h2>
                 </div>
 
-                <div class="flex flex-col sm:flex-row gap-3 max-w-4xl mx-auto">
+                <div class="max-w-4xl mx-auto">
+                <div class="flex flex-col sm:flex-row gap-3">
                     <div class="flex-1">
                         <div class="relative group">
                             <input
                                 type="text"
                                 id="searchInput"
-                                placeholder="Search characters by name or author..."
-                                class="w-full bg-dark-bg/80 border-2 border-dark-border rounded-xl px-5 py-4 pl-12 text-white placeholder-gray-500 focus:outline-none focus:border-purple-500/70 transition-all duration-300 search-glow"
+                                placeholder="Search… e.g. (elf OR fairy) AND tag:fantasy"
+                                autocomplete="off"
+                                autocapitalize="off"
+                                spellcheck="false"
+                                aria-label="Search characters"
+                                aria-describedby="searchError"
+                                class="w-full bg-dark-bg/80 border-2 border-dark-border rounded-xl px-5 py-4 pl-12 pr-24 text-white placeholder-gray-500 focus:outline-none focus:border-purple-500/70 transition-all duration-300 search-glow"
                             >
                             <svg class="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-500 group-focus-within:text-purple-400 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
                             </svg>
+                            <div class="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                                <button type="button" id="regexToggle" aria-pressed="false"
+                                        title="Regular expressions: treat every term as a regex"
+                                        class="toggle-chip rounded-lg w-9 h-9 font-mono text-sm font-semibold">.*</button>
+                                <button type="button" id="helpToggle" aria-expanded="false" aria-controls="syntaxHelp"
+                                        title="Search syntax"
+                                        class="toggle-chip rounded-lg w-9 h-9 text-sm font-semibold">?</button>
+                            </div>
                         </div>
                     </div>
                     <div class="flex gap-3">
@@ -277,6 +324,42 @@
                             Search
                         </button>
                     </div>
+                </div>
+
+                <!-- Which fields a plain term (without a field: prefix) is matched against -->
+                <div class="mt-4 flex flex-wrap items-center gap-2 text-sm" role="group" aria-label="Fields to search">
+                    <span class="text-gray-500 mr-1">Search in</span>
+                    <button type="button" class="toggle-chip scope-chip rounded-full px-3.5 py-1.5" data-field="name" aria-pressed="true">Name</button>
+                    <button type="button" class="toggle-chip scope-chip rounded-full px-3.5 py-1.5" data-field="author" aria-pressed="true">Author</button>
+                    <button type="button" class="toggle-chip scope-chip rounded-full px-3.5 py-1.5" data-field="tags" aria-pressed="true">Tags</button>
+                    <button type="button" class="toggle-chip scope-chip rounded-full px-3.5 py-1.5" data-field="content" aria-pressed="false"
+                            title="Description, personality, scenario, greetings and example messages. Slower: every card is read.">Content</button>
+                </div>
+
+                <p id="searchError" class="hidden mt-3 text-sm text-red-400" role="alert"></p>
+
+                <!-- Syntax help -->
+                <div id="syntaxHelp" class="syntax-help hidden mt-4 bg-dark-card/70 border border-dark-border/60 rounded-xl p-5 text-sm text-gray-400">
+                    <dl class="grid grid-cols-1 sm:grid-cols-[auto,1fr] gap-x-5 gap-y-2.5 items-baseline">
+                        <dt><code>elf fairy</code></dt>
+                        <dd>Both terms must match. <code>AND</code> is optional.</dd>
+                        <dt><code>elf OR fairy</code></dt>
+                        <dd>Either term.</dd>
+                        <dt><code>(elf OR fairy) AND (fantasy OR magic)</code></dt>
+                        <dd>Group conditions with parentheses.</dd>
+                        <dt><code>-elf</code> <code>NOT elf</code></dt>
+                        <dd>Exclude a term or a group.</dd>
+                        <dt><code>"dark elf"</code></dt>
+                        <dd>A phrase, matched exactly as typed.</dd>
+                        <dt><code>tag:fantasy</code> <code>name:saber</code> <code>author:anon</code> <code>content:"long ears"</code></dt>
+                        <dd>Match one field only, whatever is selected under “Search in”. Also for a group: <code>tag:(elf OR fairy)</code>.</dd>
+                        <dt><code>sab*</code> <code>s?ber</code></dt>
+                        <dd><code>*</code> is any text, <code>?</code> one character. The pattern must match the whole name, author or tag; in content it can match anywhere.</dd>
+                        <dt><span class="font-mono text-purple-300 font-semibold">.*</span> button</dt>
+                        <dd>Every term becomes a case-insensitive regular expression: <code>tag:^fem</code>, <code>name:"^(saber|rin)$"</code>. Quote a pattern that contains spaces or parentheses.</dd>
+                    </dl>
+                    <p class="mt-4 text-gray-500">Names and authors match partial text; tags match the whole tag. Nothing is case-sensitive.</p>
+                </div>
                 </div>
             </div>
         </div>
@@ -322,7 +405,7 @@
                     </svg>
                 </div>
                 <h3 class="text-xl font-semibold text-gray-300 mb-2">No characters found</h3>
-                <p class="text-gray-500">Try a different search term or filter</p>
+                <p id="noResultsHint" class="text-gray-500">Try a different search term or filter</p>
             </div>
 
             <!-- Welcome State with enhanced styling -->
@@ -389,6 +472,19 @@
         let currentQuery = '';
         let currentSource = 'all';
         let totalPages = 1;
+        let searchRequest = null;   // AbortController of the search in flight
+
+        // Search options, remembered between visits
+        const SEARCH_FIELDS = ['name', 'author', 'tags', 'content'];
+        const OPTIONS_KEY = 'charArchive.searchOptions';
+        let searchFields = ['name', 'author', 'tags'];
+        let regexMode = false;
+        try {
+            const saved = JSON.parse(localStorage.getItem(OPTIONS_KEY) || '{}');
+            const fields = (saved.fields || []).filter(f => SEARCH_FIELDS.includes(f));
+            if (fields.length) searchFields = fields;
+            regexMode = saved.regex === true;
+        } catch (e) { /* storage unavailable: keep the defaults */ }
 
         // Elements
         const searchInput = document.getElementById('searchInput');
@@ -409,6 +505,26 @@
         const closeModal = document.getElementById('closeModal');
         const modalContent = document.getElementById('modalContent');
         const stats = document.getElementById('stats');
+        const regexToggle = document.getElementById('regexToggle');
+        const helpToggle = document.getElementById('helpToggle');
+        const syntaxHelp = document.getElementById('syntaxHelp');
+        const searchError = document.getElementById('searchError');
+        const noResultsHint = document.getElementById('noResultsHint');
+        const scopeChips = [...document.querySelectorAll('.scope-chip')];
+
+        // Reflect the search options in the controls and remember them
+        function syncSearchOptions() {
+            scopeChips.forEach(chip => chip.setAttribute('aria-pressed', String(searchFields.includes(chip.dataset.field))));
+            regexToggle.setAttribute('aria-pressed', String(regexMode));
+            try {
+                localStorage.setItem(OPTIONS_KEY, JSON.stringify({ fields: searchFields, regex: regexMode }));
+            } catch (e) { /* storage unavailable */ }
+        }
+
+        function showSearchError(message) {
+            searchError.textContent = message || '';
+            searchError.classList.toggle('hidden', !message);
+        }
 
         // Load stats
         async function loadStats() {
@@ -436,24 +552,54 @@
             }
         }
 
-        // Search function
-        async function search(page = 1) {
+        // Start a new search from the search box
+        function submitSearch() {
             const query = searchInput.value.trim();
             if (!query) return;
-
             currentQuery = query;
+            search(1);
+        }
+
+        // Run the current query (also used for paging and when an option changes)
+        async function search(page = 1) {
+            if (!currentQuery) return;
+
             currentSource = sourceFilter.value;
             currentPage = page;
 
+            // Only the latest search may update the page
+            if (searchRequest) searchRequest.abort();
+            const request = searchRequest = new AbortController();
+
+            showSearchError('');
             showLoading();
 
+            const params = new URLSearchParams({
+                q: currentQuery,
+                source: currentSource,
+                page: String(page),
+                per_page: '24',
+                fields: searchFields.join(',')
+            });
+            if (regexMode) params.set('regex', '1');
+
             try {
-                const response = await fetch(`/api/search?q=${encodeURIComponent(query)}&source=${currentSource}&page=${page}&per_page=24`);
+                const response = await fetch(`/api/search?${params}`, { signal: request.signal });
                 const data = await response.json();
 
                 loading.classList.add('hidden');
 
+                if (!response.ok || data.error) {
+                    showSearchError(data.error || `Search failed (HTTP ${response.status})`);
+                    resultsInfo.classList.add('hidden');
+                    pagination.classList.add('hidden');
+                    return;
+                }
+
                 if (data.results.length === 0) {
+                    const scope = searchFields.includes('content')
+                        ? '' : ' Turn on “Content” to also search descriptions and messages.';
+                    noResultsHint.textContent = 'Try a different search term or filter.' + scope;
                     noResults.classList.remove('hidden');
                     resultsInfo.classList.add('hidden');
                     pagination.classList.add('hidden');
@@ -462,7 +608,8 @@
 
                 // Update results info
                 resultsInfo.classList.remove('hidden');
-                resultCount.textContent = `Found ${data.total.toLocaleString()} characters`;
+                const seconds = data.took_ms >= 100 ? ` · ${(data.took_ms / 1000).toFixed(1)} s` : '';
+                resultCount.textContent = `Found ${data.total.toLocaleString()} character${data.total === 1 ? '' : 's'}${seconds}`;
 
                 // Render results with enhanced card design
                 results.innerHTML = data.results.map(char => `
@@ -504,10 +651,22 @@
                 }
 
             } catch (e) {
+                if (e.name === 'AbortError') return;    // superseded by a newer search
                 console.error('Search failed:', e);
                 loading.classList.add('hidden');
-                noResults.classList.remove('hidden');
+                resultsInfo.classList.add('hidden');
+                pagination.classList.add('hidden');
+                showSearchError('Search failed: the server could not be reached.');
             }
+        }
+
+        // Search term that matches exactly one tag
+        function tagTerm(tag) {
+            if (regexMode) {
+                const pattern = '^' + tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$';
+                return `tag:"${pattern.replace(/"/g, '\\"')}"`;
+            }
+            return `tag:"${tag.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
         }
 
         // Show character details with enhanced modal
@@ -529,7 +688,9 @@
                 const defData = definition.data || definition || {};
                 const description = defData.description || defData.char_persona || definition.description || '';
                 const firstMessage = defData.first_mes || '';
-                const tags = defData.tags || [];
+                const tags = (Array.isArray(defData.tags) ? defData.tags : [])
+                    .map(tag => String(tag).trim()).filter(Boolean);
+                const charName = char.name || defData.name || '';
 
                 modalContent.innerHTML = `
                     <div class="flex flex-col sm:flex-row gap-6 sm:gap-8">
@@ -538,7 +699,7 @@
                             <div class="relative rounded-xl overflow-hidden shadow-lg">
                                 <img
                                     src="/image/${char.image_hash}"
-                                    alt="${escapeHtml(char.name || 'Character')}"
+                                    alt="${escapeHtml(charName || 'Character')}"
                                     class="w-full rounded-xl"
                                     onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect fill=%22%23141418%22 width=%22100%22 height=%22100%22/><text x=%2250%22 y=%2250%22 text-anchor=%22middle%22 dy=%22.3em%22 fill=%22%23444%22 font-size=%2240%22>?</text></svg>'"
                                 >
@@ -588,7 +749,7 @@
                         <div class="sm:w-3/5 text-left">
                             <!-- Header -->
                             <div class="mb-5">
-                                <h2 class="text-2xl sm:text-3xl font-bold text-white mb-2">${escapeHtml(char.name || 'Unnamed Character')}</h2>
+                                <h2 class="text-2xl sm:text-3xl font-bold text-white mb-2">${escapeHtml(charName || 'Unnamed Character')}</h2>
                                 <p class="text-gray-400 text-base">by <span class="text-purple-400 font-medium">${escapeHtml(char.author || 'Unknown')}</span></p>
                             </div>
 
@@ -602,7 +763,7 @@
                             ${tags.length > 0 ? `
                                 <div class="mb-5">
                                     <div class="flex flex-wrap gap-1.5">
-                                        ${tags.slice(0, 10).map(tag => `<span class="bg-dark-bg text-xs px-2.5 py-1 rounded-full text-gray-400 border border-dark-border/50 hover:border-purple-500/30 transition-colors">${escapeHtml(tag.trim())}</span>`).join('')}
+                                        ${tags.slice(0, 10).map(tag => `<button type="button" class="tag-chip bg-dark-bg text-xs px-2.5 py-1 rounded-full text-gray-400 border border-dark-border/50 hover:border-purple-500/50 hover:text-purple-300 transition-colors" data-tag="${escapeHtml(tag)}" title="Search this tag (Shift+click adds it to the current search)">${escapeHtml(tag)}</button>`).join('')}
                                         ${tags.length > 10 ? `<span class="text-xs text-gray-500 px-2 py-1">+${tags.length - 10} more</span>` : ''}
                                     </div>
                                 </div>
@@ -689,12 +850,41 @@
         }
 
         // Event listeners
-        searchBtn.addEventListener('click', () => search(1));
+        searchBtn.addEventListener('click', submitSearch);
         searchInput.addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') search(1);
+            if (e.key === 'Enter') submitSearch();
         });
         sourceFilter.addEventListener('change', () => {
             if (currentQuery) search(1);
+        });
+        scopeChips.forEach(chip => chip.addEventListener('click', () => {
+            const field = chip.dataset.field;
+            const selected = searchFields.includes(field)
+                ? searchFields.filter(f => f !== field)
+                : SEARCH_FIELDS.filter(f => f === field || searchFields.includes(f));
+            if (!selected.length) return;   // plain terms need at least one field
+            searchFields = selected;
+            syncSearchOptions();
+            if (currentQuery) search(1);
+        }));
+        regexToggle.addEventListener('click', () => {
+            regexMode = !regexMode;
+            syncSearchOptions();
+            if (currentQuery) search(1);
+        });
+        helpToggle.addEventListener('click', () => {
+            const open = syntaxHelp.classList.toggle('hidden') === false;
+            helpToggle.setAttribute('aria-expanded', String(open));
+        });
+        // Tags in the character modal start a tag search
+        modalContent.addEventListener('click', (e) => {
+            const chip = e.target.closest('.tag-chip');
+            if (!chip) return;
+            const term = tagTerm(chip.dataset.tag);
+            const existing = searchInput.value.trim();
+            searchInput.value = (e.shiftKey && existing) ? `${existing} ${term}` : term;
+            closeModalHandler();
+            submitSearch();
         });
         prevPage.addEventListener('click', () => search(currentPage - 1));
         nextPage.addEventListener('click', () => search(currentPage + 1));
@@ -717,6 +907,7 @@
         });
 
         // Initialize
+        syncSearchOptions();
         loadStats();
         searchInput.focus();
     </script>

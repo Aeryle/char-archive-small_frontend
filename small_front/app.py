@@ -1,9 +1,15 @@
 import os
+import time
 from flask import Flask, render_template, request, jsonify, send_file, abort
 from flask_cors import CORS
 import psycopg2
+import psycopg2.errors
 from psycopg2.extras import RealDictCursor
 from pathlib import Path
+
+from search_query import (
+    SOURCES, QueryError, build_search_query, iter_terms, normalize_fields, parse
+)
 
 app = Flask(__name__)
 CORS(app)
@@ -16,6 +22,8 @@ DB_USER = os.environ.get('DB_USER', 'char_archive')
 DB_PASSWORD = os.environ.get('DB_PASSWORD', 'CharArch1ve_Db_2026!')
 ARCHIVE_PATH = Path(os.environ.get('ARCHIVE_PATH', '/archive'))
 HASHED_DATA_PATH = ARCHIVE_PATH / 'hashed-data'
+# Longest a single search query may run before it is cancelled (milliseconds).
+SEARCH_TIMEOUT_MS = int(os.environ.get('SEARCH_TIMEOUT_MS', '60000'))
 
 def get_db_connection():
     return psycopg2.connect(
@@ -38,123 +46,118 @@ def get_image_path(image_hash):
 def index():
     return render_template('index.html')
 
+def _int_arg(name, default, minimum, maximum):
+    """Read an integer query parameter, falling back to the default if it is malformed."""
+    try:
+        value = int(request.args.get(name, default))
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(maximum, value))
+
 @app.route('/api/search')
 def search():
+    """Search characters. See search_query.py for the query syntax.
+
+    Parameters: q, source, page, per_page, fields (comma-separated default
+    fields for terms without a field: prefix) and regex (1 = terms are regexes).
+    """
     query = request.args.get('q', '').strip()
     source = request.args.get('source', 'all')
-    page = int(request.args.get('page', 1))
-    per_page = int(request.args.get('per_page', 24))
+    page = _int_arg('page', 1, 1, 1_000_000)
+    per_page = _int_arg('per_page', 24, 1, 100)
+    fields = normalize_fields(request.args.get('fields'))
+    regex = request.args.get('regex', '').lower() in ('1', 'true', 'on', 'yes')
     offset = (page - 1) * per_page
 
-    if not query:
-        return jsonify({'results': [], 'total': 0, 'page': page})
+    empty = {'results': [], 'total': 0, 'page': page, 'per_page': per_page, 'pages': 0}
 
-    results = []
-    total = 0
+    try:
+        tree = parse(query, regex=regex)
+    except QueryError as e:
+        return jsonify({'error': str(e)}), 400
+
+    sources = list(SOURCES) if source == 'all' else [s for s in (source,) if s in SOURCES]
+    if tree is None or not sources:
+        return jsonify(empty)
+
+    union_sql, params = build_search_query(tree, sources, fields, regex)
+    started = time.monotonic()
+    conn = None
 
     try:
         conn = get_db_connection()
         cur = conn.cursor()
 
-        # Search pattern
-        search_pattern = f'%{query}%'
-
-        # Define source tables with their search configurations
-        # Each source specifies columns to select and which columns to search
-        sources = {
-            'chub': {
-                'table': 'chub_character_def',
-                'columns': "id::text, author, name, image_hash, added, 'chub' as source, COALESCE(LEFT(definition->'data'->>'description', 150), '') as tagline",
-                'search_cols': ['name', 'author']
-            },
-            'generic': {
-                'table': 'generic_character_def',
-                'columns': "card_data_hash as id, '' as author, name, image_hash, added, 'generic' as source, COALESCE(LEFT(definition->'data'->>'description', 150), COALESCE(LEFT(tagline, 150), '')) as tagline",
-                'search_cols': ['name']
-            },
-            'booru': {
-                'table': 'booru_character_def',
-                'columns': "id::text, author, name, image_hash, added, 'booru' as source, COALESCE(LEFT(definition->'data'->>'description', 150), '') as tagline",
-                'search_cols': ['name', 'author']
-            },
-            'webring': {
-                'table': 'webring_character_def',
-                'columns': "card_data_hash as id, author, name, image_hash, added, 'webring' as source, COALESCE(LEFT(definition->'data'->>'description', 150), COALESCE(LEFT(tagline, 150), '')) as tagline",
-                'search_cols': ['name', 'author']
-            },
-            'char_tavern': {
-                'table': 'char_tavern_character_def',
-                'columns': "path as id, '' as author, path as name, image_hash, added, 'char_tavern' as source, COALESCE(LEFT(definition->'data'->>'description', 150), '') as tagline",
-                'search_cols': ['path']
-            },
-            'risuai': {
-                'table': 'risuai_character_def',
-                'columns': "id::text, author, author as name, image_hash, added, 'risuai' as source, COALESCE(LEFT(definition->'data'->>'description', 150), '') as tagline",
-                'search_cols': ['author']
-            },
-            'nyaime': {
-                'table': 'nyaime_character_def',
-                'columns': "id::text, author, author as name, image_hash, added, 'nyaime' as source, COALESCE(LEFT(definition->'data'->>'description', 150), '') as tagline",
-                'search_cols': ['author']
-            }
+        # Settings for this transaction only. Content, tag and regex searches scan
+        # every card, so bound how long one may run. The planner cannot see how
+        # selective the card predicates are and assumes every row matches, which
+        # leads it to two bad choices that these settings rule out: it prices
+        # handing rows back from parallel workers out of reach (so no parallel
+        # scan), and it caches each card's text in a Memoize node that never hits.
+        settings = {
+            'statement_timeout': str(SEARCH_TIMEOUT_MS),
+            'parallel_setup_cost': '0',
+            'parallel_tuple_cost': '0',
         }
+        if conn.server_version >= 140000:
+            settings['enable_memoize'] = 'off'
+        cur.execute(
+            'SELECT ' + ', '.join(['set_config(%s, %s, true)'] * len(settings)),
+            [value for item in settings.items() for value in item]
+        )
 
-        if source != 'all':
-            sources = {source: sources[source]} if source in sources else {}
+        if regex:
+            # Reject a malformed pattern up front rather than part-way through the scan.
+            patterns = [term.text for term in iter_terms(tree)]
+            cur.execute('SELECT ' + ', '.join(["'' ~* %s"] * len(patterns)), patterns)
 
-        # Build union query for searching across tables
-        union_parts = []
-        params = []
-
-        for src_name, src_info in sources.items():
-            # Build WHERE clause based on searchable columns for this table
-            where_conditions = ' OR '.join([f"{col} ILIKE %s" for col in src_info['search_cols']])
-            union_parts.append(f"""
-                SELECT {src_info['columns']}
-                FROM {src_info['table']}
-                WHERE {where_conditions}
-            """)
-            params.extend([search_pattern] * len(src_info['search_cols']))
-
-        if not union_parts:
-            return jsonify({'results': [], 'total': 0, 'page': page})
-
-        # Count total results
-        count_query = f"""
-            SELECT COUNT(*) as total FROM (
-                {' UNION ALL '.join(union_parts)}
-            ) combined
-        """
-        cur.execute(count_query, params)
-        total = cur.fetchone()['total']
-
-        # Get paginated results
-        results_query = f"""
-            SELECT * FROM (
-                {' UNION ALL '.join(union_parts)}
-            ) combined
-            ORDER BY added DESC
-            LIMIT %s OFFSET %s
-        """
-        cur.execute(results_query, params + [per_page, offset])
-        results = cur.fetchall()
+        # One scan yields both the total and the requested page. The CTE is
+        # materialized so the matching runs as its own (parallel) step; left
+        # inline, the planner sorts every row first and then matches them serially.
+        # The LEFT JOIN keeps the total even when the page is past the last one.
+        cur.execute(f"""
+            WITH hits AS MATERIALIZED ({union_sql})
+            SELECT total.total_count, page.*
+            FROM (SELECT COUNT(*) AS total_count FROM hits) total
+            LEFT JOIN (
+                SELECT * FROM hits
+                ORDER BY added DESC NULLS LAST, source, id
+                LIMIT %s OFFSET %s
+            ) page ON TRUE
+            ORDER BY page.added DESC NULLS LAST, page.source, page.id
+        """, params + [per_page, offset])
+        rows = [dict(r) for r in cur.fetchall()]
+        total = rows[0].pop('total_count')
+        results = []
+        for row in rows:
+            row.pop('total_count', None)
+            if row['source'] is not None:   # an empty page comes back as one all-NULL row
+                results.append(row)
 
         cur.close()
-        conn.close()
 
-        # Convert to list of dicts
-        results = [dict(r) for r in results]
-
+    except psycopg2.errors.InvalidRegularExpression as e:
+        detail = (e.diag.message_primary or str(e)).strip()
+        return jsonify({'error': f'Invalid regular expression: {detail.split(": ", 1)[-1]}'}), 400
+    except psycopg2.errors.QueryCanceled:
+        return jsonify({
+            'error': f'Search took longer than {SEARCH_TIMEOUT_MS / 1000:g}s and was stopped. '
+                     'Try a narrower query, a single source, or search fewer fields.'
+        }), 504
     except Exception as e:
         print(f"Database error: {e}")
         return jsonify({'error': str(e)}), 500
+    finally:
+        if conn is not None:
+            conn.close()
 
     return jsonify({
         'results': results,
         'total': total,
         'page': page,
         'per_page': per_page,
-        'pages': (total + per_page - 1) // per_page
+        'pages': (total + per_page - 1) // per_page,
+        'took_ms': round((time.monotonic() - started) * 1000)
     })
 
 @app.route('/api/character/<source>/<path:char_id>')

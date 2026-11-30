@@ -5,7 +5,8 @@ This document describes the frontend web application for searching and downloadi
 ## Overview
 
 The frontend is a Flask-based web application with a Tailwind CSS UI that provides:
-- Full-text search across all character sources
+- Search across all character sources by name, author, tags and card content,
+  with boolean operators, wildcards and an optional regex mode
 - Character card previews with images
 - Detailed character information modal
 - Character card downloads (PNG with embedded data)
@@ -15,6 +16,7 @@ The frontend is a Flask-based web application with a Tailwind CSS UI that provid
 ```
 small_front/
 ├── app.py              # Flask API backend
+├── search_query.py     # Search query parser and SQL generator
 ├── templates/
 │   └── index.html      # Tailwind CSS frontend
 ├── requirements.txt    # Python dependencies
@@ -38,10 +40,28 @@ Flask application with the following endpoints:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `q` | string | required | Search query |
+| `q` | string | required | Search query (see the Search Syntax section of the README) |
 | `source` | string | `all` | Filter by source (chub, generic, booru, webring, char_tavern, risuai, nyaime) |
 | `page` | int | 1 | Page number |
-| `per_page` | int | 24 | Results per page |
+| `per_page` | int | 24 | Results per page (maximum 100) |
+| `fields` | string | `name,author,tags` | Fields that terms without a `field:` prefix are matched against (`name`, `author`, `tags`, `content`) |
+| `regex` | flag | off | `1` to treat every term as a regular expression |
+
+Errors are returned as `{"error": "..."}`: HTTP 400 for a query that cannot be parsed or an
+invalid regular expression, HTTP 504 when a search exceeds `SEARCH_TIMEOUT_MS` (default 60000).
+
+#### How a search is executed
+
+`search_query.py` parses the query into a tree and compiles it to one parameterised `SELECT`
+per source, combined with `UNION ALL`:
+
+- Name and author terms are `ILIKE` / `~*` conditions on plain columns.
+- Tag and content terms need the `definition` JSON. It is read once per row through a
+  `LATERAL` function scan and all terms work on that copy; tags are matched with
+  `jsonb_path_exists`, content with `LIKE` on the lower-cased card text.
+- There are no indexes behind tag, content or regex terms: they scan every row of the
+  selected sources, in parallel where PostgreSQL allows it. `app.py` adjusts a few planner
+  settings for the search transaction only so that the scan does run in parallel.
 
 #### Example Search Response
 
@@ -60,7 +80,8 @@ Flask application with the following endpoints:
   "total": 1000,
   "page": 1,
   "per_page": 24,
-  "pages": 42
+  "pages": 42,
+  "took_ms": 180
 }
 ```
 
@@ -77,6 +98,8 @@ Features:
 - Modal for character details with tags, description, and first message
 - Pagination controls
 - Source filter dropdown
+- "Search in" toggles (Name, Author, Tags, Content), a regex toggle and a syntax cheat-sheet
+- Clickable tags in the character modal (search by tag)
 - Staggered fade-in animations for search results
 - Modal entrance animations
 - Custom styled scrollbars
@@ -94,15 +117,17 @@ The frontend includes a `cleanCardText()` function that strips character card fo
 
 The frontend queries these tables:
 
-| Source | Table | Searchable Columns |
-|--------|-------|-------------------|
-| chub | chub_character_def | name, author |
-| generic | generic_character_def | name |
-| booru | booru_character_def | name, author |
-| webring | webring_character_def | name, author |
-| char_tavern | char_tavern_character_def | path |
-| risuai | risuai_character_def | author |
-| nyaime | nyaime_character_def | author |
+| Source | Table | Name | Author |
+|--------|-------|------|--------|
+| chub | chub_character_def | `name` | `author` |
+| generic | generic_character_def | `name` | - |
+| booru | booru_character_def | `name` | `author` |
+| webring | webring_character_def | `name` | `author` |
+| char_tavern | char_tavern_character_def | `path` | `path` |
+| risuai | risuai_character_def | card name (`definition`) | `author` |
+| nyaime | nyaime_character_def | card name (`definition`) | `author` |
+
+Tags and content are read from the `definition` column of every table.
 
 ### Character Definition Structure
 
