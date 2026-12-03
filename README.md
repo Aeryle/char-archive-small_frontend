@@ -118,6 +118,37 @@ docker compose exec frontend python build_search_index.py
 Open your browser and navigate to:
 - Local: `http://localhost:8080`
 - Tailscale: `http://100.108.69.91:8080` (if configured)
+- Public, over HTTPS: `https://<your domain>` once [HTTPS](#5-https) is set up
+
+### 5. HTTPS
+
+The `caddy` service in `docker-compose.yml` puts HTTPS in front of the frontend. It obtains and renews a
+Let's Encrypt certificate by itself and redirects plain HTTP to HTTPS (`caddy/Caddyfile`).
+
+1. Point the domain's DNS `A` record at the server's public IP address. Add an `AAAA` record only if the server
+   really answers on IPv6.
+2. Ports 80 and 443 must reach the server from the internet, and nothing else on it may be listening on them
+   (`ss -ltn | grep -E ':(80|443)\s'` prints nothing before the first start).
+3. Put the name in `.env` next to `docker-compose.yml` and start the proxy:
+
+   ```bash
+   echo 'SITE_ADDRESS=archive.example.org' >> .env
+   docker compose up -d --no-deps caddy
+   docker compose logs -f caddy      # wait for "certificate obtained successfully", then Ctrl+C
+   ```
+
+4. Open `https://archive.example.org`.
+
+- Several names: `SITE_ADDRESS=archive.example.org, www.archive.example.org`.
+- Certificates are kept in `db_data/caddy/`, so a restart does not request new ones.
+- Without `SITE_ADDRESS` the proxy answers as `https://localhost` with a certificate it signs itself. That is
+  enough to try the setup; browsers warn about it.
+- Docker publishes these ports past `ufw`: once `caddy` runs, 80 and 443 are open to the internet whatever the
+  host firewall says. The database and pgAdmin keep their own addresses and are not exposed by this.
+- If the server already has a reverse proxy on 80/443, do not start `caddy`; add the frontend to that proxy
+  instead, for example in its Caddyfile: `archive.example.org { reverse_proxy 100.108.69.91:8080 }`.
+- The page's copy buttons (query, card link) only work over HTTPS or on localhost: browsers offer the clipboard
+  nowhere else.
 
 ## Searching
 
@@ -195,6 +226,13 @@ docker compose exec frontend python build_search_index.py
 - Building reads every indexed card once and prints its progress; on a full archive expect it to take a while.
   Indexing the card text for substring search is the slowest step. `--no-substring-index` skips it (substring and
   regex searches on card text then scan), `--work-mem 1GB` gives the index builds more memory.
+- A step that runs longer than 30 seconds reports what it is doing every 30 seconds
+  (`still working (2m30s): building index, 41%`), so a quiet stretch is not a hang.
+- Over SSH, start a long build so that a lost connection cannot interrupt it, and follow its log:
+  ```bash
+  nohup docker compose run --rm -T --no-deps frontend python build_search_index.py > ~/index-build.log 2>&1 &
+  tail -f ~/index-build.log        # Ctrl+C stops following, not the build
+  ```
 - Disk: roughly twice the cards' combined text, plus the substring index. The new index is built beside the old
   one and swapped in at the end, so both exist until the swap; searches keep working against the old one meanwhile.
 - A card that cannot be read is skipped and listed at the end instead of aborting the build.
@@ -437,6 +475,14 @@ Images are stored in `archive/hashed-data/` using MD5 hash sharding:
 - Run `docker compose exec frontend python build_search_index.py` and reload the page
 - After an update that changes the index layout the index has to be rebuilt once
 
+### "Another search index build is already running"
+- Only one build runs at a time. The message says how long the other one has been connected and what it is doing;
+  if it is a build you started, let it finish
+- A build whose terminal or connection was lost can leave its database session behind, still holding the build
+  lock. End it with the `pg_terminate_backend(...)` statement the message prints (restarting PostgreSQL also does it):
+  `docker compose exec postgres psql -U char_archive -d char_archive -c "SELECT pg_terminate_backend(<pid>)"`.
+  The index in use is not affected, and the next build removes what the interrupted one left
+
 ### A search is refused as too broad, or times out
 - Phrases, substrings and regexes on card text are checked against the cards themselves; add a tag, a source or a
   rarer word so fewer cards have to be read
@@ -451,6 +497,12 @@ Images are stored in `archive/hashed-data/` using MD5 hash sharding:
 - Verify archive volume is mounted correctly
 - Check image hash exists in `archive/hashed-data/`
 - Verify file permissions on archive folder
+
+### No HTTPS certificate / the browser warns about the certificate
+- `docker compose logs caddy` says why. The usual causes: the domain's DNS does not point at this server yet,
+  ports 80/443 do not reach it, or `SITE_ADDRESS` in `.env` is missing or misspelt (then the certificate is the
+  self-signed one for `localhost`)
+- After changing `.env`: `docker compose up -d --no-deps caddy`
 
 ### Container keeps restarting
 - Check logs: `docker compose logs frontend`
@@ -469,6 +521,7 @@ char-archive-small_frontend/
 ├── README.md                      # This file
 ├── docker-compose.yml             # Production Docker Compose config
 ├── docker-compose.import.yml      # Docker Compose with DB import
+├── caddy/Caddyfile                # HTTPS reverse proxy in front of the frontend
 ├── init-db.sh                     # Database initialization script
 ├── docs/                          # Documentation
 │   ├── MIGRATION.md               # Server migration guide

@@ -30,6 +30,7 @@ import json
 import random
 import statistics
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -110,6 +111,120 @@ def pick_rows(cur, source, newest):
     cur.execute(versions_query(source, newest))
     row = cur.fetchone()
     return row['tids'] or [], row['total'] or 0
+
+
+# --------------------------------------------------------------------------
+# Progress of long statements
+# --------------------------------------------------------------------------
+
+# A statement of the build that runs longer than this many seconds is reported,
+# and again every so often, so that a long step does not look like a hang.
+REPORT_EVERY = 30
+
+PROGRESS_QUERY = """
+    SELECT a.state, left(a.query, 60) AS statement,
+           EXTRACT(epoch FROM clock_timestamp() - a.query_start)::double precision AS seconds,
+           v.phase AS vacuum_phase, v.heap_blks_scanned AS vacuum_done, v.heap_blks_total AS vacuum_total,
+           (SELECT c.relkind = 't' FROM pg_class c WHERE c.oid = v.relid) AS vacuum_text,
+           z.phase AS analyze_phase,
+           i.phase AS index_phase, i.blocks_done, i.blocks_total, i.tuples_done, i.tuples_total
+    FROM pg_stat_activity a
+    LEFT JOIN pg_stat_progress_vacuum v ON v.pid = a.pid
+    LEFT JOIN pg_stat_progress_analyze z ON z.pid = a.pid
+    LEFT JOIN pg_stat_progress_create_index i ON i.pid = a.pid
+    WHERE a.pid = %s
+"""
+
+# The session that holds the build lock (see build()).
+LOCK_HOLDER_QUERY = """
+    SELECT a.pid, left(a.query, 60) AS statement,
+           EXTRACT(epoch FROM clock_timestamp() - a.backend_start)::double precision AS seconds
+    FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+    WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
+      AND (l.classid::bigint << 32 | l.objid::bigint) = hashtext(%s)::bigint
+"""
+
+
+def progress_text(row):
+    """What the server says a running statement is doing, with a percentage where it reports one."""
+    def share(done, total):
+        return f', {min(100 * (done or 0) // total, 100)}%' if total else ''
+
+    if row.get('vacuum_phase'):
+        part = 'the card text' if row.get('vacuum_text') else 'the table'
+        done = share(row.get('vacuum_done'), row.get('vacuum_total')) if row['vacuum_phase'] == 'scanning heap' else ''
+        return f"{row['vacuum_phase']} of {part}{done}"
+    if row.get('analyze_phase'):
+        return f"statistics, {row['analyze_phase']}"
+    if row.get('index_phase'):
+        if row.get('tuples_total'):
+            return row['index_phase'] + share(row.get('tuples_done'), row['tuples_total'])
+        return row['index_phase'] + share(row.get('blocks_done'), row.get('blocks_total'))
+    return ' '.join((row.get('statement') or '').split()) or 'waiting for the server'
+
+
+class Watcher(threading.Thread):
+    """Reports now and then what a long statement of the build is doing.
+
+    It runs beside the build on a connection of its own and only reads the
+    server's progress views; whatever goes wrong here, the build carries on.
+    """
+
+    def __init__(self, pid, every=REPORT_EVERY):
+        super().__init__(daemon=True)
+        self.pid = pid
+        self.every = every
+        self.finished = threading.Event()
+
+    def run(self):
+        conn = None
+        try:
+            conn = get_db_connection()
+            conn.autocommit = True
+            cur = conn.cursor()
+            cur.execute("SELECT set_config('statement_timeout', '5s', false)")
+            while not self.finished.wait(self.every):
+                cur.execute(PROGRESS_QUERY, (self.pid,))
+                row = cur.fetchone()
+                if row and row['state'] == 'active' and row['seconds'] >= self.every and not self.finished.is_set():
+                    log(f"    still working ({duration(row['seconds'])}): {progress_text(row)}")
+        except Exception:   # pylint: disable=broad-except
+            pass            # progress lines are a courtesy
+        finally:
+            if conn is not None:
+                with contextlib.suppress(Exception):
+                    conn.close()
+
+    def stop(self):
+        self.finished.set()
+        self.join(timeout=10)
+
+
+@contextlib.contextmanager
+def watching(conn, every=REPORT_EVERY):
+    """While the block runs, report statements on `conn` that take long."""
+    watcher = Watcher(conn.get_backend_pid(), every)
+    watcher.start()
+    try:
+        yield watcher
+    finally:
+        watcher.stop()
+
+
+def other_build(cur):
+    """A description of the build that holds the lock, for whoever was just turned away."""
+    try:
+        cur.execute(LOCK_HOLDER_QUERY, (INDEX_TABLE,))
+        row = cur.fetchone()
+    except psycopg2.Error:
+        row = None
+    if not row:
+        return 'Another search index build is already running.'
+    statement = ' '.join((row['statement'] or '').split())
+    return (f"Another search index build is already running: it connected {duration(row['seconds'])} ago "
+            f"and is currently running: {statement or 'nothing'}\n"
+            'Let it finish. If it was interrupted (a lost connection can leave its database session behind), '
+            f"end it with:  SELECT pg_terminate_backend({row['pid']});")
 
 
 # --------------------------------------------------------------------------
@@ -255,10 +370,17 @@ def build(conn, cur, args):
                 " set_config('maintenance_work_mem', %s, false),"
                 " set_config('client_min_messages', 'warning', false)", (args.work_mem,))
 
+    # One build at a time. The lock belongs to this database session and goes with it.
     cur.execute("SELECT pg_try_advisory_lock(hashtext(%s)) AS locked", (INDEX_TABLE,))
     if not cur.fetchone()['locked']:
-        sys.exit('Another search index build is already running.')
+        sys.exit(other_build(cur))
 
+    with watching(conn):
+        build_index(conn, cur, args)
+
+
+def build_index(conn, cur, args):
+    """The build itself, once this session holds the build lock."""
     sources = existing_sources(cur)
 
     cur.execute("SELECT datcollate, datctype FROM pg_database WHERE datname = current_database()")
@@ -351,6 +473,7 @@ def build(conn, cur, args):
     # Before the indexes exist: afterwards VACUUM works in parallel and needs more
     # shared memory than a default Docker container has.
     started = time.monotonic()
+    log('  freezing and analysing the loaded table (it is rewritten once; on a large archive this takes a while)...')
     cur.execute(f'VACUUM (FREEZE, ANALYZE) {BUILD_TABLE}')
     cur.execute("SELECT pg_relation_size(%s::regclass) AS heap,"
                 " pg_total_relation_size(%s::regclass) AS total", (BUILD_TABLE, BUILD_TABLE))

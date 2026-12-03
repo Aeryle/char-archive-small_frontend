@@ -278,6 +278,7 @@ class SearchDatabaseTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 build_search_index.build(conn, cur, self.build_options(all_versions=True))
             self.assertIn('cards are indexed in more than one version', output.getvalue())
+            self.assertIn('freezing and analysing the loaded table', output.getvalue())
             self.assertEqual(self.found(q='name:=Versioned'), collections.Counter({('chub', '900000001'): 3}))
             self.assertEqual(self.found(q='content:"older hydra"'), collections.Counter({('chub', '900000001'): 1}))
             self.assertEqual(self.found(q=''), every.search(None))
@@ -570,6 +571,47 @@ class SearchDatabaseTest(unittest.TestCase):
                     self.assertIn('chub_character_def.id -> chub_character.id: ', text)
                     self.assertTrue(text.rstrip().endswith('== End of inspection'))
 
+    # ---- a build that takes long, and a second one beside it ----------------
+
+    def test_a_long_statement_is_reported_while_it_runs(self):
+        import build_search_index
+        conn = self.app.get_db_connection()
+        conn.autocommit = True
+        cur = conn.cursor()
+        try:
+            cur.execute('DROP TABLE IF EXISTS card_search_progress_test')
+            cur.execute('CREATE TABLE card_search_progress_test AS'
+                        ' SELECT g, repeat(md5(g::text), 20) AS t FROM generate_series(1, 4000) g')
+            # Slowed down, so that it is still running when the watcher looks.
+            cur.execute("SELECT set_config('vacuum_cost_delay', '2ms', false),"
+                        " set_config('vacuum_cost_limit', '1', false)")
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                with build_search_index.watching(conn, every=0.2):
+                    cur.execute('VACUUM (FREEZE) card_search_progress_test')
+            self.assertRegex(output.getvalue(), r'still working \(\d+s\): scanning heap of the table, \d+%')
+        finally:
+            cur.execute('DROP TABLE IF EXISTS card_search_progress_test')
+            conn.close()
+
+    def test_a_second_build_is_turned_away_and_told_why(self):
+        import build_search_index
+        first = self.app.get_db_connection()
+        first.autocommit = True
+        holder = first.cursor()
+        holder.execute('SELECT pg_advisory_lock(hashtext(%s)), pg_backend_pid() AS pid', (INDEX_TABLE,))
+        pid = holder.fetchone()['pid']
+        second = self.app.get_db_connection()
+        second.autocommit = True
+        try:
+            with self.assertRaises(SystemExit) as stopped:
+                build_search_index.build(second, second.cursor(), self.build_options())
+            message = str(stopped.exception)
+            self.assertIn('Another search index build is already running', message)
+            self.assertIn(f'pg_terminate_backend({pid})', message)
+        finally:
+            first.close()
+            second.close()
+
     # ---- what a search reads -----------------------------------------------
 
     def toast_blocks(self, **params):
@@ -649,6 +691,36 @@ class SearchDatabaseTest(unittest.TestCase):
         self.assertEqual(data['total'], expected)
         self.assertLess(indexed, 30)
         self.assertGreater(checked, indexed * 3)
+
+
+class BuildProgressTest(unittest.TestCase):
+    """How the build describes a statement that takes long (no database needed)."""
+
+    def setUp(self):
+        try:
+            import build_search_index
+        except ImportError as error:    # the build script needs psycopg2 and Flask
+            self.skipTest(str(error))
+        self.text = build_search_index.progress_text
+
+    def test_progress_of_a_long_statement(self):
+        cases = [
+            ({'vacuum_phase': 'scanning heap', 'vacuum_done': 50, 'vacuum_total': 200},
+             'scanning heap of the table, 25%'),
+            ({'vacuum_phase': 'scanning heap', 'vacuum_done': 3, 'vacuum_total': 4, 'vacuum_text': True},
+             'scanning heap of the card text, 75%'),
+            ({'vacuum_phase': 'truncating heap', 'vacuum_done': 4, 'vacuum_total': 4}, 'truncating heap of the table'),
+            ({'analyze_phase': 'computing statistics'}, 'statistics, computing statistics'),
+            ({'index_phase': 'building index', 'blocks_done': 1, 'blocks_total': 3}, 'building index, 33%'),
+            ({'index_phase': 'building index: loading tuples in tree', 'blocks_done': 9, 'blocks_total': 9,
+              'tuples_done': 5, 'tuples_total': 10}, 'building index: loading tuples in tree, 50%'),
+            ({'index_phase': 'initializing', 'blocks_done': 0, 'blocks_total': 0}, 'initializing'),
+            ({'statement': 'CREATE TABLE x\n   AS SELECT 1'}, 'CREATE TABLE x AS SELECT 1'),
+            ({}, 'waiting for the server'),
+        ]
+        for row, expected in cases:
+            with self.subTest(row=row):
+                self.assertEqual(self.text(row), expected)
 
 
 if __name__ == '__main__':

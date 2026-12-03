@@ -60,6 +60,26 @@ services:
     networks:
       - char_archive_network
 
+  # HTTPS in front of the frontend, see caddy/Caddyfile. Set SITE_ADDRESS in .env.
+  caddy:
+    image: caddy:2
+    container_name: char_archive_caddy
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+    volumes:
+      - ./caddy:/etc/caddy:ro
+      - ./db_data/caddy/data:/data
+      - ./db_data/caddy/config:/config
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    depends_on:
+      - frontend
+    networks:
+      - char_archive_network
+
 networks:
   char_archive_network:
     driver: bridge

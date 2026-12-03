@@ -1,0 +1,23 @@
+# HTTPS for the frontend. Caddy obtains and renews the certificate by itself
+# and redirects plain HTTP to HTTPS.
+#
+# SITE_ADDRESS is the name visitors type, set in .env next to docker-compose.yml:
+#
+#     SITE_ADDRESS=archive.example.org
+#
+# For a public domain whose DNS points at this server the certificate comes from
+# Let's Encrypt; ports 80 and 443 must be reachable from the internet for that.
+# Several names can be listed, separated by ", ".
+#
+# Without SITE_ADDRESS the site is served as https://localhost with a certificate
+# Caddy signs itself, which browsers do not trust: enough to try the setup, not
+# for visitors.
+
+{$SITE_ADDRESS:localhost} {
+	encode zstd gzip
+	reverse_proxy frontend:5000
+
+	# Once HTTPS works for every visitor, this makes browsers refuse plain HTTP
+	# for this name for the next 30 days:
+	# header Strict-Transport-Security "max-age=2592000"
+}
