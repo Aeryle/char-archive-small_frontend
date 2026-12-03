@@ -10,7 +10,7 @@ import { initSidebar, setStats, syncSidebar } from './sidebar.js';
 import { apiParams, changed, filterCount, onChange, readUrl, savePrefs, state, writeUrl } from './state.js';
 import { $, escapeHtml } from './util.js';
 
-const SORT_LABELS = { best: 'Best match', new: 'Newest', old: 'Oldest', name: 'Name A–Z', popular: 'Most popular' };
+const SORT_LABELS = { best: 'Best match', new: 'Newest', old: 'Oldest', name: 'Name A–Z', popular: 'Most downloaded' };
 
 let pending = null;          // AbortController of the search in flight
 let checkHash = true;        // open the card named in the address once results are in

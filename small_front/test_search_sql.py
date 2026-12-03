@@ -10,8 +10,8 @@ import unittest
 from search_query import QueryError, Term, normalize, parse, parse_simple
 from search_sql import (
     INDEX_TABLE, SOURCES, WORDS_FUNCTION, RowFilter, _Planner, build_browse, build_search,
-    classify_query, content_probes, index_rows_query, name_projection, norm_function_sql,
-    plain_text, suggest_query, words_function_sql,
+    card_facts_query, classify_query, content_probes, index_rows_query, name_projection,
+    norm_function_sql, plain_text, site_rows_query, suggest_query, versions_query, words_function_sql,
 )
 
 ALL_FIELDS = ('name', 'author', 'tags', 'content')
@@ -40,16 +40,61 @@ class IndexLayoutTest(unittest.TestCase):
     def test_rows_query_covers_every_source(self):
         columns = None
         for source, spec in SOURCES.items():
+            for site in (None, 'site_rows'):
+                with self.subTest(source=source, site=site):
+                    sql = index_rows_query(source, ' WHERE r.ctid = ANY(%s::tid[])', site=site)
+                    self.assertIn(f"FROM {spec['table']} r", sql)
+                    self.assertEqual(sql.count('%'), 1, 'only the placeholder of the WHERE clause')
+                    outer = sql[:sql.index('FROM (SELECT')]
+                    names = re.findall(r' AS (\w+)(?:,| $)', outer) + re.findall(r'b\.(\w+)(?=,)', outer)
+                    columns = columns or sorted(set(names))
+                    self.assertEqual(sorted(set(names)), columns)
+                    for column in ('k', 'tags_arr', 'content', 'lexemes', 'popularity', 'tokens', 'nsfw', 'filler'):
+                        self.assertIn(column, names)
+                    self.assertEqual('LEFT JOIN site_rows e ON e.key = ' + spec['key'] in sql, bool(site))
+                    self.assertEqual('e.popularity AS popularity' in sql, bool(site))
+                    self.assertIn("->'totalTokens'", sql)
+
+    def test_rows_query_for_a_read_only_rehearsal(self):
+        # No database function, no sequence, and still no stray % for the driver to trip over.
+        for source in SOURCES:
             with self.subTest(source=source):
-                sql = index_rows_query(source, ' WHERE r.ctid >= %s::tid')
-                self.assertIn(f"FROM {spec['table']} r", sql)
-                self.assertEqual(sql.count('%'), 1, 'only the placeholder of the WHERE clause')
-                outer = sql[:sql.index('FROM (SELECT')]
-                names = re.findall(r' AS (\w+)(?:,| $)', outer) + re.findall(r'b\.(\w+)(?=,)', outer)
-                columns = columns or sorted(set(names))
-                self.assertEqual(sorted(set(names)), columns)
-                for column in ('k', 'tags_arr', 'content', 'lexemes', 'popularity', 'tokens', 'nsfw', 'filler'):
-                    self.assertIn(column, names)
+                sql = index_rows_query(source, ' WHERE r.ctid = ANY(%s::tid[])', norm=None, sequence=None,
+                                       filler=False)
+                self.assertEqual(sql.count('%'), 1)
+                self.assertNotIn('nextval', sql)
+                self.assertNotIn('card_search_norm', sql)
+                self.assertEqual(sql.count('regexp_replace'), 3)
+
+    def test_site_tables(self):
+        with_site = sorted(source for source, spec in SOURCES.items() if spec['site'])
+        self.assertEqual(with_site, ['char_tavern', 'chub', 'nyaime', 'risuai'])
+        for source in with_site:
+            with self.subTest(source=source):
+                site = SOURCES[source]['site']
+                sql = site_rows_query(source, ' WHERE true')
+                self.assertTrue(sql.startswith(f"SELECT DISTINCT ON ({site['key']}) {site['key']} AS key, "))
+                self.assertIn(f"FROM {site['table']} s WHERE true ORDER BY {site['key']}, s.updated DESC NULLS LAST", sql)
+                for column in ('popularity', 'tags', 'nsfw', 'name'):
+                    self.assertIn(f' AS {column}', sql)
+                self.assertNotIn('%', sql)
+        # Tags stored beside the card are merged in after the card's own.
+        self.assertIn("|| COALESCE(to_jsonb(r.tags), '[]'::jsonb)", index_rows_query('booru'))
+        self.assertIn("|| COALESCE(e.tags, '[]'::jsonb)", index_rows_query('chub', site='x'))
+        self.assertNotIn('e.tags', index_rows_query('chub'))
+
+    def test_version_picking(self):
+        for source, spec in SOURCES.items():
+            with self.subTest(source=source):
+                newest = versions_query(source)
+                self.assertIn(f"SELECT DISTINCT ON ({spec['key']}) r.ctid AS tid", newest)
+                self.assertIn(f"ORDER BY {spec['key']}, r.added DESC NULLS LAST, r.ctid DESC", newest)
+                every = versions_query(source, newest=False)
+                self.assertNotIn('DISTINCT', every)
+                for sql in (newest, every):
+                    self.assertTrue(sql.startswith('SELECT array_agg(p.tid::text ORDER BY p.tid) AS tids, '))
+                    self.assertNotIn('%', sql)
+                self.assertEqual(card_facts_query(source, ' WHERE r.ctid = ANY(%s::tid[])').count('%'), 1)
 
     def test_key_uses_integer_arithmetic(self):
         sql = index_rows_query('chub')

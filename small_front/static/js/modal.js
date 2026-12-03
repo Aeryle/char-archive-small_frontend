@@ -2,7 +2,9 @@
 
 import { character } from './api.js';
 import { addAuthor, excludeTag, includeTag } from './state.js';
-import { $, cardPath, compactCount, escapeHtml, formatCount, imageUrl, sourceLabel } from './util.js';
+import {
+    $, cardPath, compactCount, downloadsTitle, escapeHtml, formatCount, imageUrl, sourceLabel,
+} from './util.js';
 
 const SECTIONS = [
     { title: 'Description', keys: ['description', 'char_persona'], open: true },
@@ -28,17 +30,21 @@ function text(value) {
     return typeof value === 'string' ? value : '';
 }
 
-function cardTags(data) {
+// The card's own tags as written, followed by the tags only the search index
+// has for it (those the source site lists but the card does not).
+function cardTags(data, indexed) {
     let tags = data.tags;
     if (typeof tags === 'string') tags = tags.split(',');
-    if (!Array.isArray(tags)) return [];
+    if (!Array.isArray(tags)) tags = [];
     const seen = new Set();
-    return tags.map(tag => String(tag).trim()).filter(tag => {
-        const key = tag.toLowerCase();
-        if (!tag || tag.length > 100 || seen.has(key)) return false;
-        seen.add(key);
-        return true;
-    });
+    return tags.filter(tag => typeof tag === 'string').map(tag => tag.replace(/[\r\n\t]/g, ' ').trim())
+        .concat(Array.isArray(indexed) ? indexed : [])
+        .filter(tag => {
+            const key = tag.toLowerCase();
+            if (!tag || tag.length > 100 || seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
 }
 
 function section(title, body, open, index) {
@@ -54,9 +60,11 @@ function section(title, body, open, index) {
 function render(card, row) {
     const definition = card.definition && typeof card.definition === 'object' ? card.definition : {};
     const data = definition.data && typeof definition.data === 'object' ? definition.data : definition;
-    const name = (row && row.name) || text(card.name) || text(data.name) || 'Unnamed character';
-    const author = (row && row.author) || text(card.author) || text(data.creator);
-    const tags = cardTags(data);
+    // What the search index holds for the card; the row of the result list as a fallback.
+    const info = card.index || row || {};
+    const name = info.name || text(card.name) || text(data.name) || 'Unnamed character';
+    const author = info.author || text(card.author) || text(data.creator);
+    const tags = cardTags(data, card.index ? card.index.tags : null);
     const path = cardPath(current.source, current.id);
     const hash = card.image_hash;
 
@@ -73,9 +81,11 @@ function render(card, row) {
 
     const badges = [`<span class="badge badge-accent">${escapeHtml(sourceLabel(current.source))}</span>`];
     if (card.added) badges.push(`<span class="badge">added ${new Date(card.added).toLocaleDateString()}</span>`);
-    if (row && row.tokens !== null && row.tokens !== undefined) badges.push(`<span class="badge">${formatCount(row.tokens)} tokens</span>`);
-    if (row && row.popularity !== null && row.popularity !== undefined) badges.push(`<span class="badge" title="Popularity on the source site">★ ${compactCount(row.popularity)}</span>`);
-    if (row && row.nsfw) badges.push('<span class="badge">NSFW</span>');
+    if (info.tokens !== null && info.tokens !== undefined) badges.push(`<span class="badge">${formatCount(info.tokens)} tokens</span>`);
+    if (info.popularity !== null && info.popularity !== undefined) {
+        badges.push(`<span class="badge" title="${downloadsTitle({ popularity: info.popularity, source: current.source })}">↓ ${compactCount(info.popularity)} downloads</span>`);
+    }
+    if (info.nsfw) badges.push('<span class="badge">NSFW</span>');
 
     $('modalContent').innerHTML = `
         <div class="flex flex-col md:flex-row gap-6 md:gap-8">

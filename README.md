@@ -11,7 +11,8 @@ A Flask-based web application for searching and downloading character cards from
 - **Filter sidebar**: sources, tags to require or exclude (with autocomplete and counts), exact authors, words in the card text
 - **Simple and advanced search**: plain words by default; an Advanced switch turns the box into a query editor with `AND` / `OR` / `NOT`, parentheses, fields, wildcards and an optional **regex mode**
 - **Fast content search**: words in card text are answered from a word index without reading the cards
-- **Sorting**: best match (name matches first), newest, oldest, name
+- **Sorting**: best match (name matches first), newest, oldest, name, most downloaded
+- **Token counts and download counts** from the archive's metadata: filter by card size, see and sort by downloads
 - **Browsing**: with no query the newest cards are listed; every search is a shareable URL
 - **Card details** with every text section, clickable tags and author, previous / next
 - **Card downloads** in PNG format with embedded character data, or as JSON
@@ -26,7 +27,7 @@ A Flask-based web application for searching and downloading character cards from
 | `app.py` | Flask API |
 | `search_query.py` | Query language: parser and serializer |
 | `search_sql.py` | Search index layout and SQL generation |
-| `build_search_index.py` | Builds the search index (and `--inspect`s the database) |
+| `build_search_index.py` | Builds the search index (`--dry-run` rehearses it, `--inspect` describes the database) |
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
@@ -187,7 +188,11 @@ restored, and again whenever cards are added or changed, or after an update that
 docker compose exec frontend python build_search_index.py
 ```
 
-- Building reads every card once and prints its progress; on a full archive expect it to take a while.
+- **Only the newest stored version of each card is indexed**: the version the details view and the downloads
+  use. The archive keeps older versions of many cards (about a third of the stored rows are such older
+  versions). `--all-versions` indexes those too, but a search then lists a card once per version while its
+  details always show the newest.
+- Building reads every indexed card once and prints its progress; on a full archive expect it to take a while.
   Indexing the card text for substring search is the slowest step. `--no-substring-index` skips it (substring and
   regex searches on card text then scan), `--work-mem 1GB` gives the index builds more memory.
 - Disk: roughly twice the cards' combined text, plus the substring index. The new index is built beside the old
@@ -195,8 +200,10 @@ docker compose exec frontend python build_search_index.py
 - A card that cannot be read is skipped and listed at the end instead of aborting the build.
 - **Without a current index the search does not work**: the API answers HTTP 503 and the page shows the build
   command. There is no slow fallback.
-- `python build_search_index.py --inspect` prints a read-only description of the database (tables, columns, a
-  sample of the JSON metadata keys). Nothing is changed.
+- `python build_search_index.py --dry-run` rehearses the build on a few hundred cards per source without
+  storing anything: how many cards there are, what their index rows would look like, and an estimate of the
+  loading time on this machine. `--inspect` prints a description of the database (tables, columns, a sample of
+  the JSON metadata keys). Both run in a read-only session; nothing is changed.
 
 ### Updating an existing installation
 
@@ -206,6 +213,7 @@ the new index is built:
 ```bash
 git pull
 docker compose build frontend                                           # the running container is not touched
+docker compose run --rm --no-deps frontend python build_search_index.py --dry-run   # optional: rehearse first
 docker compose run --rm --no-deps frontend python build_search_index.py # builds, then swaps the index in
 docker compose up -d frontend                                           # switch to the new version
 ```
@@ -243,7 +251,9 @@ curl -G "http://localhost:8080/api/search" -d mode=simple -d q=saber -d tag=fant
 - `tag`, `xtag` (optional, repeatable): Tags a card must / must not have; `tag_mode=any` for any of the `tag` values
 - `author` (optional, repeatable): Exact author (any of them)
 - `text` (optional): Words that must be in the card text (plain words, phrases, `-exclusions`)
-- `sort` (optional): `best` (default: name matches first, then newest), `new`, `old`, `name`
+- `sort` (optional): `best` (default: name matches first, then newest), `new`, `old`, `name`,
+  `popular` (most downloaded on the source site first; cards without a counter last)
+- `tokens_min`, `tokens_max` (optional): Range of the card's token count
 - `page` (optional): Page number (default: 1)
 - `per_page` (optional): Results per page (default: 24, maximum: 100)
 
@@ -263,7 +273,10 @@ index is missing or outdated; HTTP 504 when a search exceeds `SEARCH_TIMEOUT_MS`
       "image_hash": "abc123...",
       "added": "2024-12-01T00:00:00+00:00",
       "tagline": "First 150 characters of the description",
-      "tags": ["fantasy", "elf"]
+      "tags": ["fantasy", "elf"],
+      "tokens": 1234,
+      "popularity": 567,
+      "nsfw": null
     }
   ],
   "total": 1000,
@@ -278,6 +291,8 @@ index is missing or outdated; HTTP 504 when a search exceeds `SEARCH_TIMEOUT_MS`
 ```
 
 `query` is the whole search as query text, `filters_query` the `tag` / `xtag` / `author` / `text` filters alone.
+`tokens` is the card's token count and `popularity` its download counter on the source site when it was
+archived; either is `null` when unknown. `nsfw` is not filled in yet.
 
 ### Autocomplete
 
@@ -293,6 +308,9 @@ Returns `[{"value": "fantasy", "count": 1234}, ...]`, most used first; an empty 
 ```bash
 curl "http://localhost:8080/api/character/chub/123456"
 ```
+
+Returns the card's row (newest version) and, under `index`, what the search index holds for it: `name`,
+`author`, all its `tags`, `tokens`, `popularity`.
 
 ### Download Character Card
 
@@ -379,12 +397,19 @@ The frontend reads these tables per platform:
 | generic | generic_character_def | `name` | the card's `creator` |
 | booru | booru_character_def | `name` | `author` |
 | webring | webring_character_def | `name` | `author` |
-| char_tavern | char_tavern_character_def | `path` | `path` (search) / the card's `creator` (shown) |
-| risuai | risuai_character_def | card name (`definition`) | `author` |
-| nyaime | nyaime_character_def | card name (`definition`) | `author` |
+| char_tavern | char_tavern_character_def | `name`, else the card's name, else `path` | `author`, else the first part of `path` |
+| risuai | risuai_character_def | `name`, else the card's name | `author` |
+| nyaime | nyaime_character_def | `name`, else the card's name | `author` |
 
-Tags and content come from the `definition` column of every table
-(`data.tags` and the text fields under `data`, or the top level for V1 cards).
+Content comes from the `definition` column of every table (the text fields under `data`, or the top level for
+V1 cards). The other searchable values:
+
+| Value | Where it comes from |
+|-------|---------------------|
+| Tags | The card's own `data.tags`, then the tags the source site lists for it: `chub_character.data.topics`, `char_tavern_character.data.tags`, `risuai_character.node.tags`, `nyaime_character.node.tags`, `booru_character_def.tags` |
+| Token count | `metadata.totalTokens` of the card's row (every card table) |
+| Downloads | `chub_character.data.starCount`, `char_tavern_character.data.downloads`, `risuai_character.node.download`, `nyaime_character.node.downloads`; Generic, Webring and Booru cards have no counter |
+
 `build_search_index.py` copies all of this into `card_search_index`, which is what searches read;
 see [docs/frontend-guide.md](docs/frontend-guide.md) for its layout.
 

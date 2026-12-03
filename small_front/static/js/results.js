@@ -3,7 +3,9 @@
 import {
     addAuthor, changed, clearFilters, excludeTag, filterCount, includeTag, removeAuthor, removeTag, state,
 } from './state.js';
-import { $, cleanCardText, compactCount, escapeHtml, formatCount, imageUrl, sourceLabel } from './util.js';
+import {
+    $, cleanCardText, compactCount, downloadsTitle, escapeHtml, formatCount, imageUrl, sourceLabel,
+} from './util.js';
 
 const TAGS_ON_CARD = 4;
 
@@ -84,6 +86,8 @@ function cardHtml(card, index) {
                     <span class="badge absolute top-2 right-2">${escapeHtml(sourceLabel(card.source))}</span>
                     ${card.tokens !== null && card.tokens !== undefined
                         ? `<span class="badge absolute bottom-2 left-2" title="${formatCount(card.tokens)} tokens">${compactCount(card.tokens)} tok</span>` : ''}
+                    ${card.popularity !== null && card.popularity !== undefined
+                        ? `<span class="badge absolute bottom-2 right-2" title="${downloadsTitle(card)}">↓ ${compactCount(card.popularity)}</span>` : ''}
                 </div>
                 <h3 class="px-3 pt-3 font-semibold text-white truncate text-[0.95rem]" title="${escapeHtml(name)}">${escapeHtml(name)}</h3>
             </button>

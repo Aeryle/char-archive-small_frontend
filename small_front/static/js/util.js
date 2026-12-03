@@ -37,6 +37,11 @@ export function compactCount(n) {
     return String(Math.round(n));
 }
 
+// Tooltip for a card's download counter (each site counts its own way).
+export function downloadsTitle(card) {
+    return `${formatCount(card.popularity)} downloads on ${sourceLabel(card.source)} when the card was archived`;
+}
+
 export function debounce(fn, ms) {
     let timer = null;
     return (...args) => {

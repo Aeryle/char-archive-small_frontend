@@ -13,6 +13,9 @@ matching rules. SEARCH_TEST_CARDS sets the size (default 3000).
 """
 
 import collections
+import contextlib
+import io
+import json
 import os
 import random
 import re
@@ -20,7 +23,9 @@ import unittest
 
 from make_test_archive import Generator
 from search_query import ANY, ONE, DEFAULT_FIELDS, parse
-from search_sql import INDEX_TABLE, WORD_INDEX_CHARS, _JUNK, _SEPARATORS, _UNSPACED, resolve_fields
+from search_sql import (
+    INDEX_TABLE, INDEX_VERSION, WORD_INDEX_CHARS, _JUNK, _SEPARATORS, _UNSPACED, resolve_fields,
+)
 
 ENABLED = os.environ.get('SEARCH_TEST_DB') == '1'
 CARDS = int(os.environ.get('SEARCH_TEST_CARDS', '3000'))
@@ -70,8 +75,10 @@ def glob_anywhere(parts, text):
 class Reference:
     """Matches cards the slow, obvious way."""
 
-    def __init__(self, cards):
-        self.cards = [card['expect'] for card in cards if card['expect']]
+    def __init__(self, cards, all_versions=False):
+        # Only the newest stored version of a card is indexed, unless asked otherwise.
+        self.cards = [card['expect'] for card in cards
+                      if card['expect'] and (all_versions or not card['superseded'])]
         for card in self.cards:
             card['words'] = set(words_of(card['content'][:WORD_INDEX_CHARS]))
 
@@ -129,11 +136,20 @@ class Reference:
         results = (self.node(child, card) for child in node[1])
         return all(results) if kind == 'and' else any(results)
 
-    def search(self, tree, fields=DEFAULT_FIELDS, sources=None):
-        tree = resolve_fields(tree, fields)
+    def search(self, tree, fields=DEFAULT_FIELDS, sources=None, tokens=(None, None)):
+        tree = resolve_fields(tree, fields) if tree is not None else None
+        low, high = tokens
+
+        def in_range(card):
+            if low is None and high is None:
+                return True
+            count = card['tokens']
+            return count is not None and (low is None or count >= low) and (high is None or count <= high)
+
         return collections.Counter(
             (card['source'], card['id']) for card in self.cards
-            if (sources is None or card['source'] in sources) and self.node(tree, card))
+            if (sources is None or card['source'] in sources) and in_range(card)
+            and (tree is None or self.node(tree, card)))
 
 
 @unittest.skipUnless(ENABLED, 'set SEARCH_TEST_DB=1 (and DB_* for a throwaway database) to run')
@@ -159,12 +175,18 @@ class SearchDatabaseTest(unittest.TestCase):
             populate(conn, cls.cards, SEED)
         conn.autocommit = True
         cur.execute("SELECT obj_description(to_regclass(%s), 'pg_class') AS meta", (INDEX_TABLE,))
-        if cur.fetchone()['meta'] is None:
-            build_search_index.build(conn, cur, build_search_index.argparse.Namespace(
-                no_substring_index=False, no_filler=False, work_mem='128MB'))
+        meta = cur.fetchone()['meta']
+        if meta is None or json.loads(meta).get('version') != INDEX_VERSION:
+            build_search_index.build(conn, cur, cls.build_options())
         cur.execute(f'SELECT count(*) AS n FROM {INDEX_TABLE}')
         cls.indexed = cur.fetchone()['n']
         conn.close()
+
+    @staticmethod
+    def build_options(**changes):
+        import argparse
+        options = dict(no_substring_index=False, no_filler=False, work_mem='128MB', all_versions=False)
+        return argparse.Namespace(**dict(options, **changes))
 
     # ---- helpers -----------------------------------------------------------
 
@@ -213,7 +235,8 @@ class SearchDatabaseTest(unittest.TestCase):
     def test_index_rows_match_the_cards(self):
         conn = self.app.get_db_connection()
         cur = conn.cursor()
-        cur.execute(f'SELECT source, id, name, author, author_search, tags_arr, content FROM {INDEX_TABLE}')
+        cur.execute(f'SELECT source, id, name, author, author_search, tags_arr, content, tokens, popularity, nsfw'
+                    f' FROM {INDEX_TABLE}')
         rows = collections.defaultdict(list)
         for row in cur.fetchall():
             rows[(row['source'], row['id'])].append(row)
@@ -223,10 +246,75 @@ class SearchDatabaseTest(unittest.TestCase):
             self.assertTrue(candidates, card['id'])
             row = next((r for r in candidates if r['content'] == card['content']), None)
             self.assertIsNotNone(row, f"content differs for {card['source']} {card['id']}")
+            self.assertEqual(len(candidates), 1, f"{card['source']} {card['id']} is indexed once")
             self.assertEqual(row['name'], card['name'])
             self.assertEqual(row['author'], card['author'])
             self.assertEqual(row['author_search'], card['author_search'])
-            self.assertEqual(row['tags_arr'] or [], card['tags'])
+            self.assertEqual(row['tags_arr'] or [], card['tags'], card['name'])
+            self.assertEqual(row['tokens'], card['tokens'], card['name'])
+            self.assertEqual(row['popularity'], card['popularity'], card['name'])
+            self.assertIsNone(row['nsfw'])
+
+    def test_only_the_newest_version_of_a_card_is_indexed(self):
+        stored = collections.Counter((card['source'], str(card['id'])) for card in self.cards if card['expect'])
+        self.assertGreater(sum(1 for n in stored.values() if n > 1), 100, 'the archive has cards in several versions')
+        self.assertEqual(max(self.found(q='').values()), 1)
+        self.assertEqual(self.found(q='name:=Versioned'), collections.Counter({('chub', '900000001'): 1}))
+        fields = ('content',)
+        self.assertEqual(sum(self.check('"newer hydra"', fields).values()), 1)
+        self.assertEqual(sum(self.check('"older hydra"', fields).values()), 0)
+        self.assertEqual(sum(self.check('"middle hydra"', fields).values()), 0)
+        # The details view shows the same version that the search matched.
+        response = self.client.get('/api/character/chub/900000001')
+        self.assertIn('newer hydra', response.get_json()['definition']['data']['description'])
+
+    def test_every_stored_version_can_be_indexed_instead(self):
+        import build_search_index
+        every = Reference(self.cards, all_versions=True)
+        conn = self.app.get_db_connection()
+        conn.autocommit = True
+        cur = conn.cursor()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                build_search_index.build(conn, cur, self.build_options(all_versions=True))
+            self.assertIn('cards are indexed in more than one version', output.getvalue())
+            self.assertEqual(self.found(q='name:=Versioned'), collections.Counter({('chub', '900000001'): 3}))
+            self.assertEqual(self.found(q='content:"older hydra"'), collections.Counter({('chub', '900000001'): 1}))
+            self.assertEqual(self.found(q=''), every.search(None))
+            self.assertEqual(self.found(q='content:dragon tag:fantasy'),
+                             every.search(parse('content:dragon tag:fantasy')))
+        finally:
+            with contextlib.redirect_stdout(io.StringIO()):
+                build_search_index.build(conn, cur, self.build_options())
+            conn.close()
+        self.assertEqual(self.found(q='name:=Versioned'), collections.Counter({('chub', '900000001'): 1}))
+
+    def test_site_tags_are_merged_into_the_cards(self):
+        by_name = {card['name']: card for card in self.reference.cards}
+        self.assertEqual(by_name['Site Tags']['tags'], ['own tag', 'shared', 'site extra'])
+        for query in ['tag:"site extra"', 'tag:"only on site"', 'tag:"table tag"', 'tag:sphinx', 'tag:"site only"',
+                      'tag:nsfw', 'tag:"stale tag"', 'tag:versioned', 'tag:kept -tag:not']:
+            with self.subTest(query=query):
+                self.check(query)
+        self.assertEqual(sum(self.check('tag:"only on site"').values()), 1)
+        self.assertEqual(sum(self.check('tag:"stale tag"').values()), 0)
+        response = self.client.get('/api/suggest', query_string={'field': 'tag', 'q': 'site'})
+        self.assertIn('site only', [row['value'] for row in response.get_json()])
+
+    def test_card_details_include_what_the_index_holds(self):
+        by_name = {card['name']: card for card in self.reference.cards}
+        card = by_name['Site Tags']
+        data = self.client.get(f"/api/character/chub/{card['id']}").get_json()
+        self.assertEqual(data['index'], {'name': 'Site Tags', 'author': 'bob', 'nsfw': None, 'popularity': 7,
+                                         'tags': ['own tag', 'shared', 'site extra'], 'tokens': card['tokens']})
+        self.assertEqual(data['definition']['data']['tags'], ['Own Tag', 'shared'])
+        # Ids with slashes, and a card without tags or counters
+        data = self.client.get('/api/character/char_tavern/pathowner/in-the-card').get_json()
+        self.assertEqual(data['index']['name'], 'In The Card')
+        self.assertEqual(data['index']['author'], 'pathowner')
+        self.assertEqual(data['index']['tags'], [])
+        self.assertIsNone(data['index']['popularity'])
+        self.assertEqual(self.client.get('/api/character/chub/987654321').status_code, 404)
 
     def test_keys_are_unique_and_ordered_by_date(self):
         conn = self.app.get_db_connection()
@@ -389,6 +477,36 @@ class SearchDatabaseTest(unittest.TestCase):
         status, newest = self.api(q='content:dragon', sort='new', per_page='5')
         self.assertNotEqual([r['id'] for r in data['results']], [r['id'] for r in newest['results']])
 
+    def test_token_counts_and_downloads(self):
+        extras = self.client.get('/api/stats').get_json()['index']['extras']
+        self.assertEqual(extras, {'popularity': True, 'tokens': True, 'nsfw': False})
+        ref = self.reference
+        self.assertEqual(self.found(q='', tokens_min='100', tokens_max='500'), ref.search(None, tokens=(100, 500)))
+        self.assertEqual(self.found(q='', tokens_max='0'), ref.search(None, tokens=(None, 0)))
+        self.assertEqual(self.found(q='tag:fantasy', tokens_min='1000'),
+                         ref.search(parse('tag:fantasy'), tokens=(1000, None)))
+        self.assertEqual(self.found(q='content:dragon -content:elf', tokens_min='300', tokens_max='2500', source='chub'),
+                         ref.search(parse('content:dragon -content:elf'), sources=['chub'], tokens=(300, 2500)))
+        self.assertEqual(self.found(q='content:"she said"', tokens_max='900'),
+                         ref.search(parse('content:"she said"'), tokens=(None, 900)))
+
+        status, data = self.api(q='', sort='popular', per_page='100')
+        self.assertEqual(data['sort'], 'popular')
+        downloads = [row['popularity'] for row in data['results']]
+        self.assertEqual(downloads[0], 123456)
+        self.assertEqual(data['results'][0]['name'], 'Popular')
+        self.assertEqual(downloads, sorted(downloads, reverse=True))
+        expected = sorted((card['popularity'] for card in ref.cards if card['popularity'] is not None), reverse=True)
+        self.assertEqual(downloads, expected[:100])
+        # Cards without a counter come last.
+        status, data = self.api(q='name:counter', sort='popular')
+        self.assertEqual([row['popularity'] for row in data['results']], [4, 0, None, None])
+        status, data = self.api(q='tag:fantasy', sort='popular', per_page='100')
+        downloads = [row['popularity'] for row in data['results']]
+        known = [value for value in downloads if value is not None]
+        self.assertEqual(known, sorted(known, reverse=True))
+        self.assertEqual(downloads, known + [None] * (len(downloads) - len(known)))
+
     def test_errors(self):
         status, data = self.api(q='(elf OR')
         self.assertEqual(status, 400)
@@ -408,6 +526,49 @@ class SearchDatabaseTest(unittest.TestCase):
         response = self.client.get('/api/suggest', query_string={'field': 'tag'})
         counts = [row['count'] for row in response.get_json()]
         self.assertEqual(counts, sorted(counts, reverse=True))
+
+    # ---- looking without touching ------------------------------------------
+
+    def test_dry_run_and_inspection_change_nothing(self):
+        import build_search_index
+        import psycopg2.errors
+
+        def state(cur):
+            cur.execute("SELECT obj_description(to_regclass(%s), 'pg_class') AS meta,"
+                        " (SELECT count(*) FROM pg_class) AS relations,"
+                        " (SELECT count(*) FROM pg_proc) AS functions", (INDEX_TABLE,))
+            return dict(cur.fetchone())
+
+        for name in ('dry_run', 'inspect'):
+            with self.subTest(command=name):
+                conn = self.app.get_db_connection()
+                conn.autocommit = True
+                cur = conn.cursor()
+                before = state(cur)
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    if name == 'dry_run':
+                        build_search_index.dry_run(conn, cur, self.build_options())
+                    else:
+                        build_search_index.inspect(conn, cur)
+                text = output.getvalue()
+                # A step that failed is reported on a line of its own, in parentheses.
+                self.assertEqual([line for line in text.splitlines() if line.strip().startswith('(')], [])
+                self.assertEqual(state(cur), before)
+                # The session itself refuses to write.
+                with self.assertRaises(psycopg2.errors.ReadOnlySqlTransaction):
+                    cur.execute('CREATE TABLE dry_run_wrote_something (x integer)')
+                conn.close()
+                if name == 'dry_run':
+                    self.assertIn('2,016 stored versions of 1,681 cards', text)
+                    self.assertIn('about ', text)
+                    self.assertIn('with tags from outside the card only', text)
+                    self.assertIn("generic_character_def.metadata", text)
+                    self.assertIn("safety.bad_shit", text)
+                    self.assertIn("'chub_character' '1'", text)
+                    self.assertTrue(text.rstrip().endswith('== End of dry run'))
+                else:
+                    self.assertIn('chub_character_def.id -> chub_character.id: ', text)
+                    self.assertTrue(text.rstrip().endswith('== End of inspection'))
 
     # ---- what a search reads -----------------------------------------------
 
@@ -457,7 +618,7 @@ class SearchDatabaseTest(unittest.TestCase):
         common, _ = self.toast_blocks(q='content:"she said"', per_page='1')
         narrowed, data = self.toast_blocks(q='name:"Versioned" content:"she said" OR name:"Versioned" content:"hydra version"',
                                            per_page='1')
-        self.assertEqual(data['total'], 2)
+        self.assertEqual(data['total'], 1)
         self.assertLess(narrowed, 40)
         self.assertGreater(common, narrowed * 5)
 

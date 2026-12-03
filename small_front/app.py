@@ -377,6 +377,17 @@ def get_character(source, char_id):
         """, (char_id,))
 
         result = cur.fetchone()
+
+        # What the search index holds for this card: the tags the search matches
+        # (the card's own and the site's), its token count and download counter.
+        indexed = None
+        if result:
+            try:
+                cur.execute(f"SELECT name, author, tags_arr AS tags, tokens, popularity, nsfw FROM {INDEX_TABLE}"
+                            " WHERE id = %s AND source = %s ORDER BY k DESC LIMIT 1", (str(char_id), source))
+                indexed = cur.fetchone()
+            except psycopg2.Error:
+                pass    # no usable index: the card itself is still shown
         cur.close()
         conn.close()
 
@@ -385,6 +396,7 @@ def get_character(source, char_id):
 
         # Convert to dict and handle special fields
         char_data = dict(result)
+        char_data['index'] = dict(indexed, tags=indexed['tags'] or []) if indexed else None
 
         # Remove raw bytes from response (too large)
         if 'raw' in char_data:
@@ -633,6 +645,7 @@ def stats():
                 'built': meta.get('built'),
                 'extras': meta.get('extras', {}),
                 'substring_index': meta.get('substring_index', False),
+                'versions': meta.get('versions', 'all'),
             },
         })
 

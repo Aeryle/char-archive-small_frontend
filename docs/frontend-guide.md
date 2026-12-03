@@ -19,7 +19,7 @@ small_front/
 ├── app.py                 # Flask API backend
 ├── search_query.py        # Query language: parser and serializer
 ├── search_sql.py          # Search index layout and SQL generation
-├── build_search_index.py  # Builds the search index table (run once); --inspect
+├── build_search_index.py  # Builds the search index table (run once); --dry-run, --inspect
 ├── make_test_archive.py   # Synthetic archive for development and tests
 ├── test_search_*.py       # Tests (python -m unittest)
 ├── templates/
@@ -58,8 +58,9 @@ small_front/
 | `tag_mode` | string | all | `any`: one of the `tag` values is enough |
 | `author` | repeatable | - | Exact author (any of them) |
 | `text` | string | - | Words that must be in the card text (simple syntax) |
-| `sort` | string | `best` | `best`, `new`, `old`, `name`, `popular` (when the index has popularity data) |
-| `tokens_min`, `tokens_max`, `nsfw` | - | - | Only when the index has that data (`/api/stats` -> `index.extras`) |
+| `sort` | string | `best` | `best`, `new`, `old`, `name`, `popular` (most downloaded first; when the index has download counts) |
+| `tokens_min`, `tokens_max` | int | - | Range of the card's token count |
+| `nsfw` | string | - | `hide` or `only`; not available yet (the index does not fill `nsfw`) |
 | `page` | int | 1 | Page number |
 | `per_page` | int | 24 | Results per page (maximum 100) |
 
@@ -72,20 +73,29 @@ search exceeds `SEARCH_TIMEOUT_MS` (default 60000).
 
 #### The search index
 
-`build_search_index.py` creates `card_search_index`, one row per card:
+`build_search_index.py` creates `card_search_index`, one row per card. A card stored in several versions is
+indexed in its newest one only (`ORDER BY added DESC`, as the details and download endpoints pick it);
+`--all-versions` indexes every stored row instead.
 
 | Column | Content |
 |--------|---------|
 | `k` | bigint key; `ORDER BY k DESC` is newest first (seconds of `added` in the high bits, a sequence number below) |
 | `source`, `id`, `name`, `author`, `image_hash`, `added`, `tagline` | What the result list shows |
-| `author_search` | Text that `author:` terms match (the path for Character Tavern) |
-| `tags_arr` | `text[]` of lower-cased, trimmed, de-duplicated tags |
+| `author_search` | Text that `author:` terms match |
+| `tags_arr` | `text[]` of lower-cased, trimmed, de-duplicated tags: the card's own first, then those the source site lists for it |
 | `content` | Lower-cased card text (description, personality, scenario, greetings, examples, notes, prompts) |
 | `lexemes` | `tsvector`: every word of `content`, every CJK / Hangul / Thai character on its own, and the filter entries `t=<tag>`, `s=<source>`, `a=<author>` |
-| `popularity`, `tokens`, `nsfw` | Site metadata, where known |
+| `tokens` | `metadata.totalTokens` of the card's row |
+| `popularity` | The source site's download counter for the card (`chub_character.data.starCount`, `char_tavern_character.data.downloads`, `risuai_character.node.download`, `nyaime_character.node.downloads`); NULL for the other sources |
+| `nsfw` | Reserved; NULL until it is derived from `metadata.safety` |
 
-Indexes: unique btree on `k`; GIN on `lexemes` and on `tags_arr`; `pg_trgm` GIN on `name`, `author_search` and
-(unless `--no-substring-index`) `content`; btrees for exact authors and the name / popularity orders.
+Indexes: unique btree on `k`; btree on `(id, source)`; GIN on `lexemes` and on `tags_arr`; `pg_trgm` GIN on
+`name`, `author_search` and (unless `--no-substring-index`) `content`; btrees for exact authors and the name /
+popularity orders.
+
+The build does not rely on indexes of the archive's own tables. It first copies what the sites' tables say about
+each card (counter, tags) into temporary tables, picks the rows to index by their position (`ctid`), and then
+loads them 1,000 at a time; a row that cannot be read is narrowed down, skipped and reported.
 `card_search_tags` and `card_search_authors` hold the tag and author vocabularies with counts.
 
 Two functions are created with the index:

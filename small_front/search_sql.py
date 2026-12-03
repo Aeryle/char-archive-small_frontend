@@ -42,7 +42,7 @@ NORM_FUNCTION = 'card_search_norm'
 WORDS_FUNCTION = 'card_search_words'
 # Stored in the table's comment (as JSON). Bump when the layout or contents
 # change so an index built by older code is ignored until it is rebuilt.
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 
 SORTS = ('best', 'new', 'old', 'name', 'popular')
 # Leaf scans are told apart by one bit each in a bigint mask.
@@ -74,96 +74,134 @@ _GREETINGS = (
     " ELSE x.d->>'alternate_greetings' END"
 )
 
-# Tags as an array in card order: lower-cased, trimmed, without duplicates.
-# Normally an array of strings, occasionally one comma-separated string. The
-# casts keep this working for json and jsonb columns.
-_TAGS_ARRAY = (
-    "SELECT array_agg(s.tag ORDER BY s.ord) AS tags FROM ("
-    "SELECT lower(btrim(translate(e.v #>> '{}', E'\\r\\n\\t', '   '))) AS tag, min(e.ord) AS ord"
-    " FROM jsonb_array_elements(CASE jsonb_typeof((x.d->'tags')::jsonb)"
+# The card's own tags as a jsonb array. Normally an array of strings,
+# occasionally one comma-separated string. The casts keep this working for
+# json and jsonb columns.
+_CARD_TAGS = (
+    "CASE jsonb_typeof((x.d->'tags')::jsonb)"
     " WHEN 'array' THEN (x.d->'tags')::jsonb"
     " WHEN 'string' THEN to_jsonb(string_to_array(x.d->>'tags', ','))"
-    " ELSE '[]'::jsonb END) WITH ORDINALITY AS e(v, ord)"
-    " WHERE jsonb_typeof(e.v) = 'string' GROUP BY 1) s"
-    f" WHERE s.tag <> '' AND char_length(s.tag) <= {MAX_TAG_LENGTH}"
+    " ELSE '[]'::jsonb END"
 )
+
+
+def _tags_array(more=()):
+    """Tags as an array: lower-cased, trimmed, without duplicates.
+
+    The card's own tags come first, then those of `more` (jsonb arrays or NULL):
+    the tags the site lists for the card, which the card itself often lacks.
+    """
+    tags = ' || '.join([f'({_CARD_TAGS})'] + [f"COALESCE({expr}, '[]'::jsonb)" for expr in more])
+    return (
+        "SELECT array_agg(s.tag ORDER BY s.ord) AS tags FROM ("
+        "SELECT lower(btrim(translate(e.v #>> '{}', E'\\r\\n\\t', '   '))) AS tag, min(e.ord) AS ord"
+        f" FROM jsonb_array_elements({tags}) WITH ORDINALITY AS e(v, ord)"
+        " WHERE jsonb_typeof(e.v) = 'string' GROUP BY 1) s"
+        f" WHERE s.tag <> '' AND char_length(s.tag) <= {MAX_TAG_LENGTH}"
+    )
+
+
+def _json_count(expr, cast, high):
+    """A JSON number as a non-negative whole number of type `cast`; NULL for anything else."""
+    return (
+        f"CASE WHEN jsonb_typeof(({expr})::jsonb) = 'number'"
+        f" THEN LEAST(GREATEST(round((({expr})::jsonb #>> '{{}}')::numeric), 0), {high})::{cast} END"
+    )
+
+
+def _json_flag(expr):
+    """A JSON boolean; NULL for anything else."""
+    return (f"CASE WHEN jsonb_typeof(({expr})::jsonb) = 'boolean'"
+            f" THEN (({expr})::jsonb #>> '{{}}')::boolean END")
+
 
 _DESCRIPTION = "LEFT(x.d->>'description', 150)"
 _CREATOR = "NULLIF(btrim(x.d->>'creator'), '')"
+_CARD_NAME = "NULLIF(btrim(x.d->>'name'), '')"
+# Character Tavern paths are "author/character".
+_PATH_AUTHOR = "CASE WHEN strpos(r.path, '/') > 1 THEN split_part(r.path, '/', 1) END"
+
+# The archive counted every card's tokens when it stored it (all card tables).
+_TOKENS = _json_count("(r.metadata)::jsonb->'totalTokens'", 'integer', 2147483647)
+# Not filled yet: it has to be derived from metadata.safety and the sites' own flags.
+_NSFW = 'NULL::boolean'
 
 
-def _source(table, id, author, name, tagline, author_search, content_extra=()):
+def _site(table, key, popularity, tags, nsfw=None):
+    """What the site itself recorded about a card: one row per card (table alias: s)."""
+    return {
+        'table': table, 'key': key,
+        'popularity': popularity,   # JSON number: the site's download counter
+        'tags': tags,               # JSON array: the tags the site lists
+        'nsfw': nsfw,               # JSON boolean: the site's own flag, if it has one
+    }
+
+
+def _source(table, key, author, name, tagline, author_search, content_extra=(), tags=None, site=None):
     return {
         'table': table,
+        # The column that is the same in every stored version of a card.
+        'key': key, 'id': f'{key}::text',
         # Shown in results. The name is also what name: terms search.
-        'id': id, 'author': author, 'name': name, 'tagline': tagline,
+        'author': author, 'name': name, 'tagline': tagline,
         'author_search': author_search,  # what author: terms search (may be NULL)
         'content_extra': content_extra,  # plain-text columns that count as content
+        'tags': tags,                    # further tags (jsonb array) stored beside the card
+        'site': site,
     }
 
 
 SOURCES = {
     'chub': _source(
-        'chub_character_def',
-        id='r.id::text', author='r.author', name='r.name',
+        'chub_character_def', key='r.id', author='r.author', name='r.name',
         tagline=f"COALESCE({_DESCRIPTION}, '')",
         author_search='r.author',
+        site=_site('chub_character', 's.id', popularity="s.data->'starCount'", tags="s.data->'topics'",
+                   nsfw="s.data->'nsfw_image'"),
     ),
     # No author column: fall back to the creator named in the card.
     'generic': _source(
-        'generic_character_def',
-        id='r.card_data_hash', author=f"COALESCE({_CREATOR}, '')", name='r.name',
+        'generic_character_def', key='r.card_data_hash', author=f"COALESCE({_CREATOR}, '')", name='r.name',
         tagline=f"COALESCE({_DESCRIPTION}, LEFT(r.tagline, 150), '')",
         author_search=_CREATOR,
         content_extra=('r.tagline',),
     ),
     'booru': _source(
-        'booru_character_def',
-        id='r.id::text', author='r.author', name='r.name',
+        'booru_character_def', key='r.id', author='r.author', name='r.name',
         tagline=f"COALESCE({_DESCRIPTION}, '')",
         author_search='r.author',
+        tags='to_jsonb(r.tags)',
     ),
     'webring': _source(
-        'webring_character_def',
-        id='r.card_data_hash', author='r.author', name='r.name',
+        'webring_character_def', key='r.card_data_hash', author='r.author', name='r.name',
         tagline=f"COALESCE({_DESCRIPTION}, LEFT(r.tagline, 150), '')",
         author_search='r.author',
         content_extra=('r.tagline',),
     ),
     'char_tavern': _source(
-        'char_tavern_character_def',
-        id='r.path', author=f"COALESCE({_CREATOR}, '')", name='r.path',
+        'char_tavern_character_def', key='r.path',
+        author=f"COALESCE(NULLIF(btrim(r.author), ''), {_PATH_AUTHOR}, '')",
+        name=f"COALESCE(NULLIF(btrim(r.name), ''), {_CARD_NAME}, r.path)",
         tagline=f"COALESCE({_DESCRIPTION}, '')",
-        # The path ("author/character") is the only name/author text on this table.
-        author_search='r.path',
+        author_search=f"COALESCE(NULLIF(btrim(r.author), ''), {_PATH_AUTHOR})",
+        site=_site('char_tavern_character', 's.path', popularity="s.data->'downloads'", tags="s.data->'tags'",
+                   nsfw="s.data->'isNSFW'"),
     ),
-    # These two tables have no name column; the name only exists in the card.
     'risuai': _source(
-        'risuai_character_def',
-        id='r.id::text', author='r.author',
-        name="COALESCE(NULLIF(x.d->>'name', ''), r.author)",
+        'risuai_character_def', key='r.id', author='r.author',
+        name=f"COALESCE(NULLIF(btrim(r.name), ''), {_CARD_NAME}, r.author)",
         tagline=f"COALESCE({_DESCRIPTION}, '')",
         author_search='r.author',
+        site=_site('risuai_character', 's.id', popularity="s.node->'download'", tags="s.node->'tags'"),
     ),
     'nyaime': _source(
-        'nyaime_character_def',
-        id='r.id::text', author='r.author',
-        name="COALESCE(NULLIF(x.d->>'name', ''), r.author)",
+        'nyaime_character_def', key='r.id', author='r.author',
+        name=f"COALESCE(NULLIF(btrim(r.name), ''), {_CARD_NAME}, r.author)",
         tagline=f"COALESCE({_DESCRIPTION}, '')",
         author_search='r.author',
+        site=_site('nyaime_character', 's.id', popularity="s.node->'downloads'", tags="s.node->'tags'"),
     ),
 }
-
-# Per-source values that depend on site metadata: a popularity number, the
-# card's token count and an NSFW flag. 'join' may add a LEFT JOIN to the
-# source's metadata table (source table alias: r, card data: x.d).
-NO_EXTRAS = {
-    'join': '',
-    'popularity': 'NULL::double precision',
-    'tokens': 'NULL::integer',
-    'nsfw': 'NULL::boolean',
-}
-EXTRAS = {source: dict(NO_EXTRAS) for source in SOURCES}
 
 # Columns kept inline in the heap. Card text, its lexemes and the tagline are
 # the only values allowed to be pushed out of line.
@@ -180,7 +218,7 @@ NO_FILLER = 'NULL::text'
 # out-of-range dates are clamped.
 _KEY = (
     "((LEAST(GREATEST(floor(COALESCE(extract(epoch FROM b.added::timestamptz), 0)), 0), 4294967295)"
-    "::bigint << 30) | nextval('{sequence}'))"
+    "::bigint << 30) | {serial})"
 )
 
 
@@ -197,8 +235,10 @@ def _content_expr(spec):
 
 
 def _lexemes_expr(norm):
+    words = f"left(b.content, {WORD_INDEX_CHARS})"
+    words = f'{norm}({words})' if norm else norm_expression(words)
     return (
-        f"(strip(to_tsvector('simple', {norm}(left(b.content, {WORD_INDEX_CHARS}))))"
+        f"(strip(to_tsvector('simple', {words}))"
         " || array_to_tsvector(ARRAY['s=' || b.source]"
         " || CASE WHEN btrim(b.author) <> ''"
         f" THEN ARRAY['a=' || {author_key('b.author')}] ELSE '{{}}'::text[] END"
@@ -206,26 +246,76 @@ def _lexemes_expr(norm):
     )
 
 
-def index_rows_query(source, where='', norm=NORM_FUNCTION, sequence='card_search_seq', filler=True):
-    """SELECT producing one source's index rows (source table alias: r).
+def site_rows_query(source, where=''):
+    """SELECT with one row per card from the site's own table (alias: s).
 
-    `where` is appended to the scan of the source table, e.g. ' WHERE r.ctid >= ...'.
+    Columns: key, popularity, tags, nsfw and the site's name for the card.
+    """
+    site = SOURCES[source]['site']
+    return (
+        f"SELECT DISTINCT ON ({site['key']}) {site['key']} AS key, "
+        f"{_json_count(site['popularity'], 'double precision', '1e15')} AS popularity, "
+        f"CASE WHEN jsonb_typeof(({site['tags']})::jsonb) = 'array' THEN ({site['tags']})::jsonb END AS tags, "
+        f"{_json_flag(site['nsfw']) if site['nsfw'] else 'NULL::boolean'} AS nsfw, s.name AS name "
+        f"FROM {site['table']} s{where} ORDER BY {site['key']}, s.updated DESC NULLS LAST"
+    )
+
+
+def versions_query(source, newest=True):
+    """SELECT returning one row: which rows of a card table to index.
+
+    `tids` are their ctids as text, in table order; `total` is the number of
+    rows in the table. With `newest`, only the last stored version of every
+    card is picked: the one the details view shows.
     """
     spec = SOURCES[source]
-    extras = EXTRAS.get(source, NO_EXTRAS)
+    if newest:
+        rows = (f"SELECT DISTINCT ON ({spec['key']}) r.ctid AS tid, count(*) OVER () AS total"
+                f" FROM {spec['table']} r ORDER BY {spec['key']}, r.added DESC NULLS LAST, r.ctid DESC")
+    else:
+        rows = f"SELECT r.ctid AS tid, count(*) OVER () AS total FROM {spec['table']} r"
+    return f"SELECT array_agg(p.tid::text ORDER BY p.tid) AS tids, max(p.total) AS total FROM ({rows}) p"
+
+
+def card_facts_query(source, where=''):
+    """SELECT of what the card rows say before anything is merged in (for the dry run)."""
+    spec = SOURCES[source]
+    return (
+        f"SELECT {spec['id']} AS id, r.name AS table_name, {_CARD_NAME} AS card_name, "
+        f"jsonb_array_length({_CARD_TAGS}) AS card_tags, left((r.metadata)::text, 700) AS metadata "
+        f"FROM {spec['table']} r CROSS JOIN LATERAL {_D} AS x(d){where}"
+    )
+
+
+def index_rows_query(source, where='', norm=NORM_FUNCTION, sequence='card_search_seq', filler=True, site=None):
+    """SELECT producing one source's index rows (source table alias: r).
+
+    `where` is appended to the scan of the source table, e.g. ' WHERE r.ctid = ...'.
+    `site` is the relation with the source's site rows (see site_rows_query): a
+    table name or a parenthesised query; without it popularity stays empty and
+    only the card's own tags are indexed. `norm=None` writes the text
+    normalisation out instead of calling the database function, and
+    `sequence=None` leaves the keys unnumbered: both for rehearsing the build
+    in a read-only session.
+    """
+    spec = SOURCES[source]
     author_search = spec['author_search'] or 'NULL::text'
+    more_tags = [expr for expr in (spec['tags'], 'e.tags' if site else None) if expr]
+    serial = f"nextval('{sequence}')" if sequence else '0'
     inner = (
         f"SELECT '{source}'::text AS source, {spec['id']} AS id, btrim({spec['name']}) AS name, "
         f"{spec['author']} AS author, btrim({author_search}) AS author_search, "
         f"r.image_hash, r.added, {spec['tagline']} AS tagline, t.tags AS tags_arr, c.content, "
-        f"{extras['popularity']} AS popularity, {extras['tokens']} AS tokens, {extras['nsfw']} AS nsfw "
-        f"FROM {spec['table']} r {extras['join']} "
-        f"CROSS JOIN LATERAL {_D} AS x(d) "
+        f"{'e.popularity' if site else 'NULL::double precision'} AS popularity, "
+        f"{_TOKENS} AS tokens, {_NSFW} AS nsfw "
+        f"FROM {spec['table']} r "
+        + (f"LEFT JOIN {site} e ON e.key = {spec['key']} " if site else '')
+        + f"CROSS JOIN LATERAL {_D} AS x(d) "
         f"CROSS JOIN LATERAL {_content_expr(spec)} AS c(content) "
-        f"CROSS JOIN LATERAL ({_TAGS_ARRAY}) AS t{where}"
+        f"CROSS JOIN LATERAL ({_tags_array(more_tags)}) AS t{where}"
     )
     return (
-        f"SELECT {_KEY.format(sequence=sequence)} AS k, b.source, b.id, b.name, b.author, "
+        f"SELECT {_KEY.format(serial=serial)} AS k, b.source, b.id, b.name, b.author, "
         "b.author_search, b.image_hash, b.added, b.tagline, b.tags_arr, b.content, "
         f"{_lexemes_expr(norm)} AS lexemes, b.popularity, b.tokens, b.nsfw, "
         f"{FILLER if filler else NO_FILLER} AS filler "
@@ -251,6 +341,16 @@ _UNSPACED = (
 _JUNK = r'data:[a-z0-9.+/-]{1,80};base64,[a-z0-9+/=]+|[a-z0-9]{50,}'
 
 
+def norm_expression(text):
+    """SQL expression normalising `text` for the word index (see norm_function_sql)."""
+    # Three separate passes on purpose: as one alternation the first two are
+    # about fifty times slower in PostgreSQL's regex engine.
+    return (
+        "regexp_replace(regexp_replace(regexp_replace("
+        f"lower({text}), '{_JUNK}', ' ', 'g'), '[{_SEPARATORS}]+', ' ', 'g'), '([{_UNSPACED}])', ' \\1 ', 'g')"
+    )
+
+
 def norm_function_sql(name=NORM_FUNCTION):
     """CREATE FUNCTION for the text normaliser shared by indexing and querying.
 
@@ -258,17 +358,8 @@ def norm_function_sql(name=NORM_FUNCTION):
     puts spaces around every character of scripts written without them, so the
     text-search parser only ever sees plain words.
     """
-    # Three separate passes on purpose: as one alternation the first two are
-    # about fifty times slower in PostgreSQL's regex engine.
-    return (
-        f"CREATE FUNCTION {name}(t text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $f$\n"
-        "  SELECT regexp_replace(\n"
-        "           regexp_replace(\n"
-        f"             regexp_replace(lower(t), '{_JUNK}', ' ', 'g'),\n"
-        f"             '[{_SEPARATORS}]+', ' ', 'g'),\n"
-        f"           '([{_UNSPACED}])', ' \\1 ', 'g')\n"
-        "$f$"
-    )
+    return (f"CREATE FUNCTION {name}(t text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $f$\n"
+            f"  SELECT {norm_expression('t')}\n$f$")
 
 
 def words_function_sql(name=WORDS_FUNCTION, table=INDEX_TABLE):
