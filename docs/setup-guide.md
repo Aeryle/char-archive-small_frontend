@@ -22,6 +22,7 @@ The setup includes:
 
 ```bash
 cd /mnt/char-archive
+cp .env.example .env        # passwords, addresses and ports; fill it in first
 docker compose up -d
 ```
 
@@ -36,7 +37,7 @@ Both services should show `healthy` or `running` status.
 ### 3. Access pgAdmin
 
 1. Open `http://localhost:5050` in your browser
-2. Login with credentials from `database_logins.md`
+2. Login with `PGADMIN_DEFAULT_EMAIL` and `PGADMIN_DEFAULT_PASSWORD` from `.env`
 3. Add a new server connection (see below)
 
 ## Service Details
@@ -48,7 +49,7 @@ Both services should show `healthy` or `running` status.
 | Container Name | `char_archive_db` |
 | Image | `postgres:16-alpine` |
 | Internal Port | `5432` |
-| External Port | `5432` |
+| External Port | `5432` on `127.0.0.1` (`POSTGRES_BIND`, `POSTGRES_PORT` in `.env`) |
 | Data Volume | `./db_data/postgres` |
 
 ### pgAdmin Container
@@ -58,7 +59,7 @@ Both services should show `healthy` or `running` status.
 | Container Name | `char_archive_pgadmin` |
 | Image | `dpage/pgadmin4:latest` |
 | Internal Port | `80` |
-| External Port | `5050` |
+| External Port | `5050` on `127.0.0.1` (`PGADMIN_BIND`, `PGADMIN_PORT` in `.env`) |
 | Data Volume | `./db_data/pgadmin` |
 
 ## Connecting to PostgreSQL from pgAdmin
@@ -70,7 +71,7 @@ Both services should show `healthy` or `running` status.
    - Port: `5432`
    - Maintenance database: `char_archive`
    - Username: `char_archive`
-   - Password: See `database_logins.md`
+   - Password: `POSTGRES_PASSWORD` from `.env`
 4. Click "Save"
 
 ## Common Commands
@@ -174,7 +175,7 @@ The `postgres` service should show `healthy` status.
 ### pgAdmin can't connect to PostgreSQL
 - Use `postgres` as hostname (not `localhost`)
 - Ensure PostgreSQL container is healthy
-- Check credentials in `database_logins.md`
+- Check the password against `POSTGRES_PASSWORD` in `.env`
 
 ### Out of disk space
 Ensure at least 20GB free space for the expanded database.
@@ -192,7 +193,7 @@ docker compose exec postgres psql -U char_archive -d char_archive \
 /mnt/char-archive/
 ├── docker-compose.yml          # Docker Compose configuration (production)
 ├── database.dump               # PostgreSQL dump file (for reference/re-import)
-├── database_logins.md          # Login credentials
+├── .env                        # Passwords, addresses and ports (not committed; see .env.example)
 ├── init-db.sh                  # Database initialization script (for re-import)
 ├── CLAUDE.md                   # Project overview for AI assistants
 ├── db_data/                    # Persistent storage (bind mounts)
@@ -215,11 +216,9 @@ docker compose exec postgres psql -U char_archive -d char_archive \
 
 ## Security Considerations
 
-- Default credentials are for local development only
-- Change passwords before any production deployment
-- Consider using Docker secrets for sensitive values
-- Restrict port exposure in production environments
-- Do not commit `database_logins.md` to public repositories
+- Passwords live in `.env`, which is not committed (`.gitignore`); choose your own
+- PostgreSQL and pgAdmin are opened on `127.0.0.1` unless `.env` says otherwise; keep them off public addresses
+- Docker opens published ports past `ufw`
 
 ## Change Log
 

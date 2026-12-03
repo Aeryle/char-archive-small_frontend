@@ -222,13 +222,16 @@ frontend:
     DB_PORT: "5432"
     DB_NAME: char_archive
     DB_USER: char_archive
-    DB_PASSWORD: <password>
+    DB_PASSWORD: "${POSTGRES_PASSWORD:?set it in .env, see .env.example}"
     ARCHIVE_PATH: /archive
   volumes:
     - ./archive:/archive:ro
   ports:
-    - "100.108.69.91:8080:5000"
+    - "${FRONTEND_BIND:-0.0.0.0}:${FRONTEND_PORT:-8080}:5000"
 ```
+
+The password, the address and the port come from `.env` (see `.env.example`); a `caddy` service in front of it
+serves the same site over HTTPS (README, "HTTPS").
 
 ## Development
 
@@ -251,8 +254,8 @@ SEARCH_TEST_DB=1 DB_HOST=... python -m unittest test_search_db   # against a thr
 
 ### Test API directly
 ```bash
-curl "http://100.108.69.91:8080/api/search?q=test&page=1"
-curl "http://100.108.69.91:8080/api/stats"
+curl "http://localhost:8080/api/search?q=test&page=1"
+curl "http://localhost:8080/api/stats"
 ```
 
 ## Troubleshooting

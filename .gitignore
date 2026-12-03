@@ -1,0 +1,2 @@
+# This server's own passwords, addresses and ports (see .env.example)
+.env

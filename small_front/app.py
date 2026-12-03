@@ -24,7 +24,7 @@ DB_HOST = os.environ.get('DB_HOST', 'postgres')
 DB_PORT = os.environ.get('DB_PORT', '5432')
 DB_NAME = os.environ.get('DB_NAME', 'char_archive')
 DB_USER = os.environ.get('DB_USER', 'char_archive')
-DB_PASSWORD = os.environ.get('DB_PASSWORD', 'CharArch1ve_Db_2026!')
+DB_PASSWORD = os.environ.get('DB_PASSWORD', '')
 ARCHIVE_PATH = Path(os.environ.get('ARCHIVE_PATH', '/archive'))
 HASHED_DATA_PATH = ARCHIVE_PATH / 'hashed-data'
 # Longest a single search query may run before it is cancelled (milliseconds).

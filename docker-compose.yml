@@ -1,3 +1,5 @@
+# Passwords, addresses and ports come from .env (see .env.example). A value after ":-" is
+# the default used when .env does not set the variable; passwords have no default.
 services:
   postgres:
     image: postgres:16-alpine
@@ -5,12 +7,12 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: char_archive
-      POSTGRES_PASSWORD: CharArch1ve_Db_2026!
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set it in .env, see .env.example}"
       POSTGRES_DB: char_archive
     volumes:
       - ./db_data/postgres:/var/lib/postgresql/data
     ports:
-      - "100.108.69.91:5432:5432"
+      - "${POSTGRES_BIND:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U char_archive -d char_archive"]
       interval: 10s
@@ -24,13 +26,13 @@ services:
     container_name: char_archive_pgadmin
     restart: unless-stopped
     environment:
-      PGADMIN_DEFAULT_EMAIL: admin@chararchive.dev
-      PGADMIN_DEFAULT_PASSWORD: PgAdm1n_2026!Secure
+      PGADMIN_DEFAULT_EMAIL: "${PGADMIN_DEFAULT_EMAIL:?set it in .env, see .env.example}"
+      PGADMIN_DEFAULT_PASSWORD: "${PGADMIN_DEFAULT_PASSWORD:?set it in .env, see .env.example}"
       PGADMIN_CONFIG_SERVER_MODE: "True"
     volumes:
       - ./db_data/pgadmin:/var/lib/pgadmin
     ports:
-      - "100.108.69.91:5050:80"
+      - "${PGADMIN_BIND:-127.0.0.1}:${PGADMIN_PORT:-5050}:80"
     depends_on:
       postgres:
         condition: service_healthy
@@ -48,33 +50,33 @@ services:
       DB_PORT: "5432"
       DB_NAME: char_archive
       DB_USER: char_archive
-      DB_PASSWORD: CharArch1ve_Db_2026!
+      DB_PASSWORD: "${POSTGRES_PASSWORD:?set it in .env, see .env.example}"
       ARCHIVE_PATH: /archive
     volumes:
       - ./archive:/archive:ro
     ports:
-      - "100.108.69.91:8080:5000"
+      - "${FRONTEND_BIND:-0.0.0.0}:${FRONTEND_PORT:-8080}:5000"
     depends_on:
       postgres:
         condition: service_healthy
     networks:
       - char_archive_network
 
-  # HTTPS in front of the frontend, see caddy/Caddyfile. Set SITE_ADDRESS in .env.
+  # HTTPS in front of the frontend: https://<SITE_ADDRESS>:<HTTPS_PORT>, see caddy/Caddyfile.
   caddy:
     image: caddy:2
     container_name: char_archive_caddy
     restart: unless-stopped
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+      HTTPS_PORT: ${HTTPS_PORT:-8081}
     volumes:
       - ./caddy:/etc/caddy:ro
       - ./db_data/caddy/data:/data
       - ./db_data/caddy/config:/config
     ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+      - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-8081}:${HTTPS_PORT:-8081}"
+      - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-8081}:${HTTPS_PORT:-8081}/udp"
     depends_on:
       - frontend
     networks:

@@ -1,3 +1,5 @@
+# The same stack without the frontend, importing database.dump on its first start.
+# Passwords, addresses and ports come from .env, as in docker-compose.yml.
 services:
   postgres:
     image: postgres:16-alpine
@@ -5,14 +7,14 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: char_archive
-      POSTGRES_PASSWORD: CharArch1ve_Db_2026!
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set it in .env, see .env.example}"
       POSTGRES_DB: char_archive
     volumes:
       - ./db_data/postgres:/var/lib/postgresql/data
       - ./database.dump:/docker-entrypoint-initdb.d/database.dump:ro
       - ./init-db.sh:/docker-entrypoint-initdb.d/zz-init-db.sh:ro
     ports:
-      - "5432:5432"
+      - "${POSTGRES_BIND:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U char_archive -d char_archive"]
       interval: 10s
@@ -26,13 +28,13 @@ services:
     container_name: char_archive_pgadmin
     restart: unless-stopped
     environment:
-      PGADMIN_DEFAULT_EMAIL: admin@chararchive.dev
-      PGADMIN_DEFAULT_PASSWORD: PgAdm1n_2026!Secure
+      PGADMIN_DEFAULT_EMAIL: "${PGADMIN_DEFAULT_EMAIL:?set it in .env, see .env.example}"
+      PGADMIN_DEFAULT_PASSWORD: "${PGADMIN_DEFAULT_PASSWORD:?set it in .env, see .env.example}"
       PGADMIN_CONFIG_SERVER_MODE: "True"
     volumes:
       - ./db_data/pgadmin:/var/lib/pgadmin
     ports:
-      - "5050:80"
+      - "${PGADMIN_BIND:-127.0.0.1}:${PGADMIN_PORT:-5050}:80"
     depends_on:
       postgres:
         condition: service_healthy

@@ -9,6 +9,8 @@ This guide explains how to migrate the Character Archive to another server.
 | Item | Size (approx) | Description |
 |------|---------------|-------------|
 | `docker-compose.yml` | 2KB | Docker service configuration |
+| `.env.example`, `.env` | 1KB | Passwords, addresses and ports (`.env` holds the server's own; create it from the example if there is none) |
+| `caddy/` | 1KB | HTTPS reverse proxy configuration |
 | `small_front/` | ~50KB | Frontend application code |
 | `archive/` | Varies | Character images and data files |
 | `database.dump` | ~11GB | PostgreSQL database dump |
@@ -17,7 +19,6 @@ This guide explains how to migrate the Character Archive to another server.
 
 | Item | Description |
 |------|-------------|
-| `database_logins.md` | Credentials (update for new server) |
 | `docs/` | Documentation |
 | `init-db.sh` | Database import script |
 | `CLAUDE.md` | Project overview |
@@ -42,6 +43,8 @@ cd /path/to/char-archive
 # From the source server
 rsync -avz --progress \
   /mnt/char-archive/docker-compose.yml \
+  /mnt/char-archive/.env.example \
+  /mnt/char-archive/caddy \
   /mnt/char-archive/small_front/ \
   /mnt/char-archive/archive/ \
   /mnt/char-archive/database.dump \
@@ -51,7 +54,7 @@ rsync -avz --progress \
 
 **Option B: Using scp**
 ```bash
-scp -r docker-compose.yml small_front/ archive/ database.dump init-db.sh \
+scp -r docker-compose.yml .env.example caddy/ small_front/ archive/ database.dump init-db.sh \
   user@new-server:/path/to/char-archive/
 ```
 
@@ -60,7 +63,7 @@ scp -r docker-compose.yml small_front/ archive/ database.dump init-db.sh \
 # On source server - create archive (excluding db_data)
 tar -cvzf char-archive-backup.tar.gz \
   --exclude='db_data' \
-  docker-compose.yml small_front/ archive/ database.dump init-db.sh docs/
+  docker-compose.yml .env.example caddy/ small_front/ archive/ database.dump init-db.sh docs/
 
 # Transfer the archive
 scp char-archive-backup.tar.gz user@new-server:/path/to/
@@ -72,32 +75,28 @@ tar -xvzf ../char-archive-backup.tar.gz
 
 ### Step 3: Update Configuration
 
-Edit `docker-compose.yml` on the new server:
+Passwords, addresses and ports are not in `docker-compose.yml`; they come from the `.env` file next to it.
+Create it on the new server (or copy the old server's) and set what differs there:
 
 ```bash
-nano docker-compose.yml
+cp .env.example .env
+nano .env
 ```
 
-**Update the IP addresses** from `100.108.69.91` to your new server's IP:
-
-```yaml
-ports:
-  - "YOUR_NEW_IP:5432:5432"   # PostgreSQL
-  - "YOUR_NEW_IP:5050:80"     # pgAdmin
-  - "YOUR_NEW_IP:8080:5000"   # Frontend
+```bash
+POSTGRES_PASSWORD=...         # choose before the first start; the import creates the database with it
+PGADMIN_DEFAULT_EMAIL=...     # pgAdmin login
+PGADMIN_DEFAULT_PASSWORD=...
+SITE_ADDRESS=YOUR_NEW_IP      # what people type for HTTPS: the new server's address or a domain name
+FRONTEND_PORT=8080            # plain HTTP
+HTTPS_PORT=8081               # HTTPS
 ```
 
-Or use `0.0.0.0` to listen on all interfaces:
-```yaml
-ports:
-  - "5432:5432"
-  - "5050:80"
-  - "8080:5000"
-```
+PostgreSQL and pgAdmin are opened on the server itself only (`127.0.0.1`) unless `POSTGRES_BIND` /
+`PGADMIN_BIND` say otherwise; `.env.example` explains every setting.
 
-**Optionally update passwords** in:
-- `docker-compose.yml` (environment variables)
-- `database_logins.md` (documentation)
+The passwords are only read on the first start of PostgreSQL and pgAdmin. To change the database password
+later: `ALTER USER char_archive PASSWORD '...'` in `psql`, then the same value in `.env`.
 
 ### Step 4: Create Data Directories
 
@@ -166,14 +165,13 @@ curl "http://YOUR_IP:8080/api/search?q=test"
 
 ## Quick Migration Checklist
 
-- [ ] Transfer `docker-compose.yml`
+- [ ] Transfer `docker-compose.yml`, `.env.example` and `caddy/`
 - [ ] Transfer `small_front/` folder
 - [ ] Transfer `archive/` folder
 - [ ] Transfer `database.dump`
 - [ ] Transfer `init-db.sh` (optional)
 - [ ] Create `db_data/postgres` and `db_data/pgadmin` directories
-- [ ] Update IP addresses in `docker-compose.yml`
-- [ ] Update passwords if desired
+- [ ] Set the passwords and the new server's addresses and ports in `.env`
 - [ ] Import database
 - [ ] Start all services
 - [ ] Verify frontend works
@@ -213,9 +211,9 @@ docker compose exec postgres pg_dump \
 - Ensure read permissions on archive folder
 
 ### Port binding errors
-- Check if ports 5432, 5050, 8080 are available
-- Verify the IP address exists on the system
-- Try using `0.0.0.0` instead of specific IP
+- Check if ports 5432, 5050, 8080 and 8081 are available, or pick others in `.env`
+- A `*_BIND` address in `.env` must be one of the server's own addresses
+- Try `0.0.0.0` (every address) or `127.0.0.1` (the server itself) instead of a specific address
 
 ## Estimated Transfer Sizes
 
