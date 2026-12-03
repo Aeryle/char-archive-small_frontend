@@ -11,908 +11,246 @@
             theme: {
                 extend: {
                     colors: {
-                        dark: {
-                            bg: '#0a0a0c',
-                            card: '#141418',
-                            hover: '#1e1e24',
-                            border: '#2a2a32',
-                            surface: '#18181c'
-                        },
-                        purple: {
-                            400: '#a78bfa',
-                            500: '#8b5cf6',
-                            600: '#7c3aed',
-                            700: '#6d28d9',
-                            800: '#5b21b6',
-                            900: '#4c1d95'
-                        }
-                    },
-                    boxShadow: {
-                        'glow': '0 0 20px rgba(139, 92, 246, 0.15)',
-                        'glow-lg': '0 0 40px rgba(139, 92, 246, 0.2)',
-                        'card': '0 4px 20px rgba(0, 0, 0, 0.4)',
-                        'card-hover': '0 8px 40px rgba(0, 0, 0, 0.6), 0 0 20px rgba(139, 92, 246, 0.1)'
+                        dark: { bg: '#0a0a0d', surface: '#111117', card: '#15151c', hover: '#1c1c25', border: '#272731' },
+                        purple: { 400: '#a78bfa', 500: '#8b5cf6', 600: '#7c3aed', 700: '#6d28d9', 800: '#5b21b6', 900: '#4c1d95' }
                     }
                 }
             }
         }
     </script>
-    <style>
-        /* Base styles */
-        body {
-            background: linear-gradient(135deg, #0a0a0c 0%, #0d0d12 50%, #0a0a0c 100%);
-        }
-
-        /* Card image aspect ratio */
-        .card-image {
-            aspect-ratio: 3/4;
-            object-fit: cover;
-        }
-
-        /* Loading skeleton animation */
-        .skeleton {
-            background: linear-gradient(90deg, #141418 25%, #1e1e24 50%, #141418 75%);
-            background-size: 200% 100%;
-            animation: shimmer 1.5s infinite;
-        }
-        @keyframes shimmer {
-            0% { background-position: 200% 0; }
-            100% { background-position: -200% 0; }
-        }
-
-        /* Card entrance animation */
-        .fade-in {
-            animation: fadeIn 0.4s ease-out both;
-        }
-        @keyframes fadeIn {
-            from {
-                opacity: 0;
-                transform: translateY(16px) scale(0.98);
-            }
-            to {
-                opacity: 1;
-                transform: translateY(0) scale(1);
-            }
-        }
-
-        /* Stagger animation for cards */
-        .fade-in:nth-child(1) { animation-delay: 0.02s; }
-        .fade-in:nth-child(2) { animation-delay: 0.04s; }
-        .fade-in:nth-child(3) { animation-delay: 0.06s; }
-        .fade-in:nth-child(4) { animation-delay: 0.08s; }
-        .fade-in:nth-child(5) { animation-delay: 0.10s; }
-        .fade-in:nth-child(6) { animation-delay: 0.12s; }
-        .fade-in:nth-child(7) { animation-delay: 0.14s; }
-        .fade-in:nth-child(8) { animation-delay: 0.16s; }
-        .fade-in:nth-child(9) { animation-delay: 0.18s; }
-        .fade-in:nth-child(10) { animation-delay: 0.20s; }
-        .fade-in:nth-child(11) { animation-delay: 0.22s; }
-        .fade-in:nth-child(12) { animation-delay: 0.24s; }
-        .fade-in:nth-child(n+13) { animation-delay: 0.26s; }
-
-        /* Text clamping */
-        .line-clamp-2 {
-            display: -webkit-box;
-            -webkit-line-clamp: 2;
-            -webkit-box-orient: vertical;
-            overflow: hidden;
-        }
-
-        /* Modal animation */
-        .modal-enter {
-            animation: modalEnter 0.3s ease-out forwards;
-        }
-        @keyframes modalEnter {
-            from {
-                opacity: 0;
-                transform: scale(0.95) translateY(10px);
-            }
-            to {
-                opacity: 1;
-                transform: scale(1) translateY(0);
-            }
-        }
-
-        /* Overlay animation */
-        .overlay-enter {
-            animation: overlayEnter 0.3s ease-out forwards;
-        }
-        @keyframes overlayEnter {
-            from { opacity: 0; }
-            to { opacity: 1; }
-        }
-
-        /* Gradient text */
-        .gradient-text {
-            background: linear-gradient(135deg, #a78bfa 0%, #8b5cf6 50%, #7c3aed 100%);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
-        }
-
-        /* Glowing border effect */
-        .glow-border {
-            position: relative;
-        }
-        .glow-border::before {
-            content: '';
-            position: absolute;
-            inset: -1px;
-            background: linear-gradient(135deg, rgba(139, 92, 246, 0.4), rgba(124, 58, 237, 0.1), rgba(139, 92, 246, 0.4));
-            border-radius: inherit;
-            z-index: -1;
-            opacity: 0;
-            transition: opacity 0.3s ease;
-        }
-        .glow-border:hover::before {
-            opacity: 1;
-        }
-
-        /* Custom scrollbar */
-        ::-webkit-scrollbar {
-            width: 8px;
-            height: 8px;
-        }
-        ::-webkit-scrollbar-track {
-            background: #0a0a0c;
-        }
-        ::-webkit-scrollbar-thumb {
-            background: #2a2a32;
-            border-radius: 4px;
-        }
-        ::-webkit-scrollbar-thumb:hover {
-            background: #3a3a44;
-        }
-
-        /* Modal scrollbar */
-        .modal-scroll::-webkit-scrollbar {
-            width: 6px;
-        }
-        .modal-scroll::-webkit-scrollbar-track {
-            background: #141418;
-            border-radius: 3px;
-        }
-        .modal-scroll::-webkit-scrollbar-thumb {
-            background: #2a2a32;
-            border-radius: 3px;
-        }
-
-        /* Search input glow effect */
-        .search-glow:focus {
-            box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.15), 0 0 20px rgba(139, 92, 246, 0.1);
-        }
-
-        /* Button hover effect */
-        .btn-primary {
-            background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
-            transition: all 0.3s ease;
-        }
-        .btn-primary:hover {
-            background: linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%);
-            box-shadow: 0 4px 20px rgba(139, 92, 246, 0.4);
-            transform: translateY(-1px);
-        }
-        .btn-primary:active {
-            transform: translateY(0);
-        }
-
-        /* Card hover lift effect */
-        .card-lift {
-            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-        }
-        .card-lift:hover {
-            transform: translateY(-4px);
-        }
-
-        /* Image overlay gradient */
-        .image-overlay {
-            background: linear-gradient(to top, rgba(10, 10, 12, 0.9) 0%, rgba(10, 10, 12, 0) 50%);
-        }
-
-        /* Search option toggles (field chips, regex button) */
-        .toggle-chip {
-            border: 1px solid #2a2a32;
-            background: rgba(10, 10, 12, 0.6);
-            color: #9ca3af;
-            transition: all 0.2s ease;
-        }
-        .toggle-chip:hover {
-            border-color: rgba(139, 92, 246, 0.4);
-            color: #e5e7eb;
-        }
-        .toggle-chip[aria-pressed="true"],
-        .toggle-chip[aria-expanded="true"] {
-            border-color: rgba(139, 92, 246, 0.6);
-            background: rgba(139, 92, 246, 0.18);
-            color: #ddd6fe;
-        }
-        .toggle-chip:focus-visible {
-            outline: 2px solid rgba(139, 92, 246, 0.7);
-            outline-offset: 2px;
-        }
-
-        /* Syntax help */
-        .syntax-help code {
-            background: #0a0a0c;
-            border: 1px solid #2a2a32;
-            border-radius: 6px;
-            padding: 1px 6px;
-            color: #ddd6fe;
-            font-size: 0.8rem;
-            white-space: nowrap;
-        }
-
-        /* Pulse animation for stats */
-        .pulse-subtle {
-            animation: pulseSub 3s ease-in-out infinite;
-        }
-        @keyframes pulseSub {
-            0%, 100% { opacity: 0.7; }
-            50% { opacity: 1; }
-        }
-    </style>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v={{ asset_version('css/app.css') }}">
 </head>
-<body class="h-full text-gray-100">
-    <div class="min-h-full">
-        <!-- Header with gradient border -->
-        <header class="bg-dark-card/80 backdrop-blur-md border-b border-dark-border/50 sticky top-0 z-50">
-            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5">
-                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                    <h1 class="text-2xl sm:text-3xl font-bold tracking-tight">
-                        <span class="gradient-text">Character</span>
-                        <span class="text-white"> Archive</span>
-                    </h1>
-                    <div id="stats" class="text-sm text-purple-300/70 font-medium pulse-subtle"></div>
+<body class="min-h-full antialiased">
+
+    <!-- Header: search box and the advanced query tools -->
+    <header id="header" class="sticky top-0 z-40 border-b border-dark-border bg-[#0e0e14]/90 backdrop-blur-md">
+        <div class="mx-auto max-w-[110rem] px-3 sm:px-6">
+            <form id="searchForm" class="flex items-start gap-2 sm:gap-3 py-3" role="search" autocomplete="off">
+                <button type="button" id="filtersToggle" class="btn btn-icon lg:hidden h-[2.9rem] px-3"
+                        aria-controls="sidebar" aria-expanded="false" title="Filters">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5h18M6 12h12M10 19h4"/>
+                    </svg>
+                    <span id="filtersCount" class="text-xs text-purple-300" hidden></span>
+                </button>
+                <a href="/" id="homeLink" class="hidden md:flex items-center h-[2.9rem] pr-2 text-xl font-bold tracking-tight whitespace-nowrap">
+                    <span class="gradient-text">Character</span><span class="text-white">&nbsp;Archive</span>
+                </a>
+                <div class="relative flex-1 min-w-0">
+                    <svg class="absolute left-3.5 top-[0.95rem] w-4 h-4 text-gray-500 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+                    </svg>
+                    <input type="text" id="searchInput" class="field search-field" aria-label="Search characters"
+                           autocapitalize="off" spellcheck="false" enterkeyhint="search">
+                    <textarea id="queryInput" class="field search-field" rows="1" hidden aria-label="Search query"
+                              aria-describedby="queryError" autocapitalize="off" spellcheck="false"
+                              placeholder='(elf OR fairy) AND tag:fantasy -name:alter "long ears"'></textarea>
                 </div>
-            </div>
-        </header>
+                <button type="button" id="advancedToggle" class="btn h-[2.9rem]" aria-pressed="false" aria-controls="advancedPanel"
+                        title="Write the search as a query with AND, OR, NOT and fields">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/>
+                    </svg>
+                    <span class="hidden sm:inline">Advanced</span>
+                </button>
+                <button type="submit" id="searchBtn" class="btn btn-primary h-[2.9rem] px-5">Search</button>
+            </form>
 
-        <!-- Search Section with enhanced styling -->
-        <div class="bg-gradient-to-b from-dark-surface to-dark-bg border-b border-dark-border/30">
-            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
-                <!-- Search heading -->
-                <div class="text-center mb-6">
-                    <h2 class="text-lg sm:text-xl text-gray-300 font-medium">Find your perfect character</h2>
+            <div id="advancedPanel" hidden class="pb-3 -mt-1">
+                <div class="flex flex-wrap items-center gap-1.5" role="toolbar" aria-label="Insert into the query">
+                    <button type="button" class="btn btn-small btn-mono" data-insert=" AND ">AND</button>
+                    <button type="button" class="btn btn-small btn-mono" data-insert=" OR ">OR</button>
+                    <button type="button" class="btn btn-small btn-mono" data-insert=" NOT ">NOT</button>
+                    <button type="button" class="btn btn-small btn-mono" data-wrap="()" title="Group conditions">( )</button>
+                    <button type="button" class="btn btn-small btn-mono" data-wrap='""' title="Exact phrase">"…"</button>
+                    <span class="w-px h-5 bg-dark-border mx-1" aria-hidden="true"></span>
+                    <button type="button" class="btn btn-small btn-mono" data-insert="name:">name:</button>
+                    <button type="button" class="btn btn-small btn-mono" data-insert="author:">author:</button>
+                    <button type="button" class="btn btn-small btn-mono" data-insert="tag:">tag:</button>
+                    <button type="button" class="btn btn-small btn-mono" data-insert="content:">content:</button>
+                    <span class="flex-1"></span>
+                    <button type="button" id="regexToggle" class="btn btn-small btn-mono" aria-pressed="false"
+                            title="Regular expressions: treat every term of the query as a regex">.*</button>
+                    <button type="button" id="helpToggle" class="btn btn-small" aria-expanded="false" aria-controls="syntaxHelp">Syntax</button>
                 </div>
-
-                <div class="max-w-4xl mx-auto">
-                <div class="flex flex-col sm:flex-row gap-3">
-                    <div class="flex-1">
-                        <div class="relative group">
-                            <input
-                                type="text"
-                                id="searchInput"
-                                placeholder="Search… e.g. (elf OR fairy) AND tag:fantasy"
-                                autocomplete="off"
-                                autocapitalize="off"
-                                spellcheck="false"
-                                aria-label="Search characters"
-                                aria-describedby="searchError"
-                                class="w-full bg-dark-bg/80 border-2 border-dark-border rounded-xl px-5 py-4 pl-12 pr-24 text-white placeholder-gray-500 focus:outline-none focus:border-purple-500/70 transition-all duration-300 search-glow"
-                            >
-                            <svg class="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-500 group-focus-within:text-purple-400 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
-                            </svg>
-                            <div class="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
-                                <button type="button" id="regexToggle" aria-pressed="false"
-                                        title="Regular expressions: treat every term as a regex"
-                                        class="toggle-chip rounded-lg w-9 h-9 font-mono text-sm font-semibold">.*</button>
-                                <button type="button" id="helpToggle" aria-expanded="false" aria-controls="syntaxHelp"
-                                        title="Search syntax"
-                                        class="toggle-chip rounded-lg w-9 h-9 text-sm font-semibold">?</button>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="flex gap-3">
-                        <select id="sourceFilter" class="bg-dark-bg/80 border-2 border-dark-border rounded-xl px-4 py-4 text-white focus:outline-none focus:border-purple-500/70 transition-all duration-300 cursor-pointer hover:border-dark-hover">
-                            <option value="all">All Sources</option>
-                            <option value="chub">Chub</option>
-                            <option value="generic">Generic</option>
-                            <option value="booru">Booru</option>
-                            <option value="webring">Webring</option>
-                            <option value="char_tavern">Character Tavern</option>
-                            <option value="risuai">RisuAI</option>
-                            <option value="nyaime">Nyaime</option>
-                        </select>
-                        <button
-                            id="searchBtn"
-                            class="btn-primary text-white px-8 py-4 rounded-xl font-semibold flex items-center gap-2 whitespace-nowrap"
-                        >
-                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
-                            </svg>
-                            Search
-                        </button>
-                    </div>
+                <p id="queryError" class="mt-2 text-sm text-red-400" role="alert" hidden></p>
+                <div id="filtersAsQuery" class="mt-2 flex flex-wrap items-center gap-2 text-sm text-gray-400" hidden>
+                    <span>Filters as query:</span>
+                    <code id="filtersQueryText" class="query-preview"></code>
+                    <button type="button" id="copyQuery" class="btn btn-small" title="Copy the whole search as query text">Copy</button>
+                    <button type="button" id="editAsQuery" class="btn btn-small" title="Move the filters into the query so they can be edited">Edit as query</button>
                 </div>
-
-                <!-- Which fields a plain term (without a field: prefix) is matched against -->
-                <div class="mt-4 flex flex-wrap items-center gap-2 text-sm" role="group" aria-label="Fields to search">
-                    <span class="text-gray-500 mr-1">Search in</span>
-                    <button type="button" class="toggle-chip scope-chip rounded-full px-3.5 py-1.5" data-field="name" aria-pressed="true">Name</button>
-                    <button type="button" class="toggle-chip scope-chip rounded-full px-3.5 py-1.5" data-field="author" aria-pressed="true">Author</button>
-                    <button type="button" class="toggle-chip scope-chip rounded-full px-3.5 py-1.5" data-field="tags" aria-pressed="true">Tags</button>
-                    <button type="button" class="toggle-chip scope-chip rounded-full px-3.5 py-1.5" data-field="content" aria-pressed="false"
-                            title="Description, personality, scenario, greetings and example messages">Content</button>
-                </div>
-
-                <p id="searchError" class="hidden mt-3 text-sm text-red-400" role="alert"></p>
-
-                <!-- Syntax help -->
-                <div id="syntaxHelp" class="syntax-help hidden mt-4 bg-dark-card/70 border border-dark-border/60 rounded-xl p-5 text-sm text-gray-400">
-                    <dl class="grid grid-cols-1 sm:grid-cols-[auto,1fr] gap-x-5 gap-y-2.5 items-baseline">
+                <div id="syntaxHelp" class="syntax-help mt-3 rounded-xl border border-dark-border bg-dark-card/80 p-4 text-sm" hidden>
+                    <dl class="grid grid-cols-1 md:grid-cols-[auto,1fr] gap-x-5 gap-y-2 items-baseline">
                         <dt><code>elf fairy</code></dt>
                         <dd>Both terms must match. <code>AND</code> is optional.</dd>
                         <dt><code>elf OR fairy</code></dt>
-                        <dd>Either term.</dd>
-                        <dt><code>(elf OR fairy) AND (fantasy OR magic)</code></dt>
-                        <dd>Group conditions with parentheses.</dd>
+                        <dd>Either term. Group with parentheses: <code>(elf OR fairy) AND (fantasy OR magic)</code>.</dd>
                         <dt><code>-elf</code> <code>NOT elf</code></dt>
                         <dd>Exclude a term or a group.</dd>
+                        <dt><code>tag:fantasy</code> <code>name:saber</code> <code>author:anon</code> <code>content:dragon</code></dt>
+                        <dd>Match one field only, whatever is selected under “Search in”. Also for a group: <code>tag:(elf OR fairy)</code>.</dd>
                         <dt><code>"dark elf"</code></dt>
                         <dd>A phrase, matched exactly as typed.</dd>
-                        <dt><code>tag:fantasy</code> <code>name:saber</code> <code>author:anon</code> <code>content:"long ears"</code></dt>
-                        <dd>Match one field only, whatever is selected under “Search in”. Also for a group: <code>tag:(elf OR fairy)</code>.</dd>
+                        <dt><code>name:=saber</code> <code>author:="Some Name"</code></dt>
+                        <dd>The whole name or author, not just a part of it.</dd>
                         <dt><code>sab*</code> <code>s?ber</code></dt>
-                        <dd><code>*</code> is any text, <code>?</code> one character. The pattern must match the whole name, author or tag; in content it can match anywhere.</dd>
+                        <dd><code>*</code> is any text, <code>?</code> one character. In names, authors and tags the pattern must match the whole value. <code>tag:*</code> = has any tag.</dd>
+                        <dt><code>content:elf</code> <code>content:elf*</code> <code>content:*elf*</code></dt>
+                        <dd>Card text matches whole words: <code>elf</code> is the word “elf”, <code>elf*</code> words starting with it, <code>*elf*</code> the letters anywhere (slower).</dd>
                         <dt><span class="font-mono text-purple-300 font-semibold">.*</span> button</dt>
-                        <dd>Every term becomes a case-insensitive regular expression: <code>tag:^fem</code>, <code>name:"^(saber|rin)$"</code>. Quote a pattern that contains spaces or parentheses.</dd>
+                        <dd>Every term becomes a case-insensitive regular expression: <code>tag:^fem</code>, <code>name:"^(saber|rin)$"</code>. Quote a pattern that contains spaces or parentheses. Filters in the sidebar stay literal.</dd>
                     </dl>
-                    <p class="mt-4 text-gray-500">Names and authors match partial text; tags match the whole tag. Nothing is case-sensitive.</p>
-                </div>
+                    <p class="mt-3 text-gray-500">Names and authors match partial text; tags match the whole tag. Nothing is case-sensitive.</p>
                 </div>
             </div>
         </div>
+    </header>
 
-        <!-- Results Section -->
-        <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
-            <!-- Results Info -->
-            <div id="resultsInfo" class="mb-8 hidden">
-                <div class="flex items-center gap-3">
-                    <div class="h-px flex-1 bg-gradient-to-r from-transparent via-dark-border to-transparent"></div>
-                    <span id="resultCount" class="text-gray-400 text-sm font-medium px-4"></span>
-                    <div class="h-px flex-1 bg-gradient-to-r from-transparent via-dark-border to-transparent"></div>
+    <div class="mx-auto max-w-[110rem] px-3 sm:px-6 lg:flex lg:gap-8">
+        <div id="drawerBackdrop" class="fixed inset-0 z-50 bg-black/60 lg:hidden" hidden></div>
+
+        <!-- Filters -->
+        <aside id="sidebar" class="lg:w-72 lg:shrink-0 overflow-y-auto lg:py-6 lg:pr-2" aria-label="Filters">
+            <div class="flex items-center justify-between mb-4 lg:hidden">
+                <h2 class="text-base font-semibold text-white">Filters</h2>
+                <button type="button" id="drawerClose" class="btn btn-icon" aria-label="Close filters">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+
+            <section class="sidebar-section" aria-labelledby="sourcesTitle">
+                <h2 class="section-title" id="sourcesTitle">Sources</h2>
+                <div id="sourceList"></div>
+            </section>
+
+            <section class="sidebar-section" aria-labelledby="tagsTitle">
+                <h2 class="section-title" id="tagsTitle">
+                    <span>Tags</span>
+                    <span id="tagMode" class="segmented normal-case tracking-normal font-normal" role="group" aria-label="Cards must have" hidden>
+                        <button type="button" data-any="0" aria-pressed="true" title="Cards must have every selected tag">all</button>
+                        <button type="button" data-any="1" aria-pressed="false" title="Cards must have at least one selected tag">any</button>
+                    </span>
+                </h2>
+                <div class="suggest">
+                    <input type="text" id="tagInput" class="field" placeholder="Add a tag…" aria-label="Add a tag filter"
+                           role="combobox" aria-expanded="false" aria-controls="tagSuggestions" aria-autocomplete="list" autocapitalize="off" spellcheck="false">
+                    <div id="tagSuggestions" class="suggest-list" role="listbox" hidden></div>
+                </div>
+                <div id="tagChips" class="flex flex-wrap gap-1.5 mt-2" hidden></div>
+                <p class="hint mt-2">Click a tag to require it, <span class="text-red-300">−</span> to exclude it.</p>
+                <div id="popularTags" class="flex flex-wrap gap-1.5 mt-2"></div>
+            </section>
+
+            <section class="sidebar-section" aria-labelledby="authorTitle">
+                <h2 class="section-title" id="authorTitle">Author</h2>
+                <div class="suggest">
+                    <input type="text" id="authorInput" class="field" placeholder="Find an author…" aria-label="Add an author filter"
+                           role="combobox" aria-expanded="false" aria-controls="authorSuggestions" aria-autocomplete="list" autocapitalize="off" spellcheck="false">
+                    <div id="authorSuggestions" class="suggest-list" role="listbox" hidden></div>
+                </div>
+                <div id="authorChips" class="flex flex-wrap gap-1.5 mt-2" hidden></div>
+            </section>
+
+            <section class="sidebar-section" aria-labelledby="textTitle">
+                <h2 class="section-title" id="textTitle">Card text</h2>
+                <input type="text" id="textInput" class="field" placeholder="Words in the card…" aria-label="Words in the card text"
+                       autocapitalize="off" spellcheck="false" enterkeyhint="search">
+                <p class="hint mt-2">Whole words. <code>"exact phrase"</code> <code>word*</code> <code>-exclude</code></p>
+            </section>
+
+            <section class="sidebar-section" id="tokensSection" aria-labelledby="tokensTitle" hidden>
+                <h2 class="section-title" id="tokensTitle">Tokens</h2>
+                <div class="flex items-center gap-2">
+                    <input type="number" id="tokensMin" class="field" placeholder="min" min="0" step="100" aria-label="Minimum tokens">
+                    <span class="text-gray-600">–</span>
+                    <input type="number" id="tokensMax" class="field" placeholder="max" min="0" step="100" aria-label="Maximum tokens">
+                </div>
+                <div id="tokenPresets" class="flex flex-wrap gap-1.5 mt-2"></div>
+            </section>
+
+            <section class="sidebar-section" id="safetySection" aria-labelledby="safetyTitle" hidden>
+                <h2 class="section-title" id="safetyTitle">Content rating</h2>
+                <div id="nsfwMode" class="segmented" role="group" aria-label="Content rating">
+                    <button type="button" data-nsfw="" aria-pressed="true">All</button>
+                    <button type="button" data-nsfw="hide" aria-pressed="false">SFW only</button>
+                    <button type="button" data-nsfw="only" aria-pressed="false">NSFW only</button>
+                </div>
+            </section>
+
+            <section class="sidebar-section" aria-labelledby="fieldsTitle">
+                <h2 class="section-title" id="fieldsTitle">Search in</h2>
+                <div class="flex flex-wrap gap-1.5" role="group" aria-label="Fields the search box looks in">
+                    <button type="button" class="chip field-chip" data-field="name" aria-pressed="true">Name</button>
+                    <button type="button" class="chip field-chip" data-field="author" aria-pressed="true">Author</button>
+                    <button type="button" class="chip field-chip" data-field="tags" aria-pressed="true">Tags</button>
+                    <button type="button" class="chip field-chip" data-field="content" aria-pressed="false"
+                            title="Description, personality, scenario, greetings and example messages">Content</button>
+                </div>
+                <p class="hint mt-2">Where the words typed in the search box are looked for.</p>
+            </section>
+
+            <p id="indexInfo" class="hint mt-5 pb-4"></p>
+        </aside>
+
+        <!-- Results -->
+        <main class="min-w-0 flex-1 py-5 sm:py-6">
+            <div id="notice" class="mb-4" hidden></div>
+
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-2 mb-3">
+                <p id="resultCount" class="text-sm text-gray-400 min-h-[1.25rem]" aria-live="polite"></p>
+                <div class="ml-auto flex items-center gap-2">
+                    <label class="flex items-center gap-2 text-sm text-gray-500">
+                        <span class="hidden sm:inline">Sort</span>
+                        <select id="sortSelect" class="field w-auto py-1.5 cursor-pointer" aria-label="Sort order"></select>
+                    </label>
+                    <select id="perPageSelect" class="field w-auto py-1.5 cursor-pointer" aria-label="Cards per page">
+                        <option value="24">24 per page</option>
+                        <option value="48">48 per page</option>
+                        <option value="96">96 per page</option>
+                    </select>
                 </div>
             </div>
 
-            <!-- Skeleton template (outside loading grid so it doesn't get cleared) -->
-            <template id="skeletonTemplate">
-                <div class="bg-dark-card rounded-2xl overflow-hidden shadow-card">
-                    <div class="skeleton card-image w-full"></div>
-                    <div class="p-4 space-y-3">
-                        <div class="skeleton h-5 rounded-lg w-3/4"></div>
-                        <div class="skeleton h-4 rounded-lg w-1/2"></div>
-                        <div class="skeleton h-3 rounded-lg w-full"></div>
-                    </div>
-                </div>
-            </template>
+            <div id="activeFilters" class="flex flex-wrap items-center gap-1.5 mb-4" hidden></div>
 
-            <!-- Loading State -->
-            <div id="loading" class="hidden">
-                <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-5 sm:gap-6">
-                </div>
-            </div>
+            <div id="results" class="results-grid" aria-busy="false"></div>
 
-            <!-- Results Grid with improved spacing -->
-            <div id="results" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-5 sm:gap-6">
-            </div>
-
-            <!-- No Results -->
-            <div id="noResults" class="hidden text-center py-20">
-                <div class="inline-flex items-center justify-center w-20 h-20 rounded-full bg-dark-card border border-dark-border mb-6">
-                    <svg class="w-10 h-10 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <div id="emptyState" class="text-center py-20" hidden>
+                <div class="inline-flex items-center justify-center w-16 h-16 rounded-full bg-dark-card border border-dark-border mb-5">
+                    <svg class="w-8 h-8 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
                     </svg>
                 </div>
-                <h3 class="text-xl font-semibold text-gray-300 mb-2">No characters found</h3>
-                <p id="noResultsHint" class="text-gray-500">Try a different search term or filter</p>
+                <h2 class="text-lg font-semibold text-gray-200 mb-1">No characters found</h2>
+                <p id="emptyHint" class="text-gray-500 text-sm"></p>
             </div>
 
-            <!-- Welcome State with enhanced styling -->
-            <div id="welcome" class="text-center py-16 sm:py-24">
-                <div class="inline-flex items-center justify-center w-24 h-24 rounded-2xl bg-gradient-to-br from-purple-600/20 to-purple-900/20 border border-purple-500/20 mb-8 shadow-glow">
-                    <svg class="w-12 h-12 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/>
-                    </svg>
-                </div>
-                <h2 class="text-3xl sm:text-4xl font-bold text-white mb-4">Welcome to the <span class="gradient-text">Character Archive</span></h2>
-                <p class="text-gray-400 max-w-lg mx-auto text-lg leading-relaxed">
-                    Search through hundreds of thousands of AI character cards preserved from various platforms.
-                </p>
-                <div class="mt-8 flex flex-wrap justify-center gap-3">
-                    <span class="px-4 py-2 rounded-full bg-dark-card border border-dark-border text-sm text-gray-400">Chub</span>
-                    <span class="px-4 py-2 rounded-full bg-dark-card border border-dark-border text-sm text-gray-400">Character Tavern</span>
-                    <span class="px-4 py-2 rounded-full bg-dark-card border border-dark-border text-sm text-gray-400">RisuAI</span>
-                    <span class="px-4 py-2 rounded-full bg-dark-card border border-dark-border text-sm text-gray-400">and more</span>
-                </div>
-            </div>
-
-            <!-- Pagination with improved styling -->
-            <div id="pagination" class="hidden mt-12 flex justify-center items-center gap-3">
-                <button id="prevPage" class="bg-dark-card hover:bg-dark-hover border border-dark-border px-5 py-2.5 rounded-xl text-white font-medium disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-300 hover:border-purple-500/30 flex items-center gap-2">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
-                    </svg>
-                    Previous
-                </button>
-                <span id="pageInfo" class="px-6 py-2 text-gray-400 font-medium bg-dark-card/50 rounded-xl border border-dark-border/50"></span>
-                <button id="nextPage" class="bg-dark-card hover:bg-dark-hover border border-dark-border px-5 py-2.5 rounded-xl text-white font-medium disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-300 hover:border-purple-500/30 flex items-center gap-2">
-                    Next
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
-                    </svg>
-                </button>
-            </div>
+            <nav id="pagination" class="mt-8 flex flex-wrap justify-center items-center gap-1.5" aria-label="Pages" hidden></nav>
         </main>
     </div>
 
-    <!-- Character Modal with enhanced design -->
-    <div id="modal" class="hidden fixed inset-0 z-50 overflow-y-auto">
-        <div class="flex items-center justify-center min-h-screen px-4 py-8 text-center">
-            <div class="fixed inset-0 bg-black/80 backdrop-blur-sm overlay-enter" id="modalOverlay"></div>
-            <div class="relative bg-dark-card rounded-2xl overflow-hidden shadow-2xl transform sm:max-w-3xl sm:w-full border border-dark-border/50 modal-enter">
-                <!-- Close button -->
-                <div class="absolute top-4 right-4 z-10">
-                    <button id="closeModal" class="bg-dark-bg/90 hover:bg-dark-hover rounded-full p-2.5 text-gray-400 hover:text-white transition-all duration-300 border border-dark-border/50 hover:border-purple-500/30">
-                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-                        </svg>
+    <!-- Card details -->
+    <div id="modal" class="fixed inset-0 z-[70] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="modalTitle" hidden>
+        <div id="modalBackdrop" class="modal-backdrop fixed inset-0 bg-black/80 backdrop-blur-sm"></div>
+        <div class="relative min-h-full flex items-start justify-center p-3 sm:p-6 lg:py-10 pointer-events-none">
+            <div class="modal-panel pointer-events-auto relative w-full max-w-5xl rounded-2xl border border-dark-border bg-dark-card shadow-2xl">
+                <div class="absolute top-3 right-3 z-10 flex gap-1.5">
+                    <button type="button" id="modalPrev" class="btn btn-icon bg-dark-bg/80" title="Previous card (←)" aria-label="Previous card">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+                    </button>
+                    <button type="button" id="modalNext" class="btn btn-icon bg-dark-bg/80" title="Next card (→)" aria-label="Next card">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+                    </button>
+                    <button type="button" id="modalClose" class="btn btn-icon bg-dark-bg/80" title="Close (Esc)" aria-label="Close">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
                     </button>
                 </div>
-                <div id="modalContent" class="p-6 sm:p-8">
-                    <!-- Content loaded dynamically -->
-                </div>
+                <div id="modalContent" class="p-5 sm:p-7"></div>
             </div>
         </div>
     </div>
 
-    <script>
-        // State
-        let currentPage = 1;
-        let currentQuery = '';
-        let currentSource = 'all';
-        let totalPages = 1;
-        let searchRequest = null;   // AbortController of the search in flight
-
-        // Search options, remembered between visits
-        const SEARCH_FIELDS = ['name', 'author', 'tags', 'content'];
-        const OPTIONS_KEY = 'charArchive.searchOptions';
-        let searchFields = ['name', 'author', 'tags'];
-        let regexMode = false;
-        try {
-            const saved = JSON.parse(localStorage.getItem(OPTIONS_KEY) || '{}');
-            const fields = (saved.fields || []).filter(f => SEARCH_FIELDS.includes(f));
-            if (fields.length) searchFields = fields;
-            regexMode = saved.regex === true;
-        } catch (e) { /* storage unavailable: keep the defaults */ }
-
-        // Elements
-        const searchInput = document.getElementById('searchInput');
-        const searchBtn = document.getElementById('searchBtn');
-        const sourceFilter = document.getElementById('sourceFilter');
-        const results = document.getElementById('results');
-        const loading = document.getElementById('loading');
-        const noResults = document.getElementById('noResults');
-        const welcome = document.getElementById('welcome');
-        const resultsInfo = document.getElementById('resultsInfo');
-        const resultCount = document.getElementById('resultCount');
-        const pagination = document.getElementById('pagination');
-        const prevPage = document.getElementById('prevPage');
-        const nextPage = document.getElementById('nextPage');
-        const pageInfo = document.getElementById('pageInfo');
-        const modal = document.getElementById('modal');
-        const modalOverlay = document.getElementById('modalOverlay');
-        const closeModal = document.getElementById('closeModal');
-        const modalContent = document.getElementById('modalContent');
-        const stats = document.getElementById('stats');
-        const regexToggle = document.getElementById('regexToggle');
-        const helpToggle = document.getElementById('helpToggle');
-        const syntaxHelp = document.getElementById('syntaxHelp');
-        const searchError = document.getElementById('searchError');
-        const noResultsHint = document.getElementById('noResultsHint');
-        const scopeChips = [...document.querySelectorAll('.scope-chip')];
-
-        // Reflect the search options in the controls and remember them
-        function syncSearchOptions() {
-            scopeChips.forEach(chip => chip.setAttribute('aria-pressed', String(searchFields.includes(chip.dataset.field))));
-            regexToggle.setAttribute('aria-pressed', String(regexMode));
-            try {
-                localStorage.setItem(OPTIONS_KEY, JSON.stringify({ fields: searchFields, regex: regexMode }));
-            } catch (e) { /* storage unavailable */ }
-        }
-
-        function showSearchError(message) {
-            searchError.textContent = message || '';
-            searchError.classList.toggle('hidden', !message);
-        }
-
-        // Load stats
-        async function loadStats() {
-            try {
-                const response = await fetch('/api/stats');
-                const data = await response.json();
-                stats.textContent = `${data.total.toLocaleString()} characters archived`;
-            } catch (e) {
-                console.error('Failed to load stats:', e);
-            }
-        }
-
-        // Show loading skeleton
-        function showLoading() {
-            loading.classList.remove('hidden');
-            results.innerHTML = '';
-            noResults.classList.add('hidden');
-            welcome.classList.add('hidden');
-
-            const skeleton = document.getElementById('skeletonTemplate');
-            const loadingGrid = loading.querySelector('.grid');
-            loadingGrid.innerHTML = '';
-            for (let i = 0; i < 12; i++) {
-                loadingGrid.appendChild(skeleton.content.cloneNode(true));
-            }
-        }
-
-        // Start a new search from the search box
-        function submitSearch() {
-            const query = searchInput.value.trim();
-            if (!query) return;
-            currentQuery = query;
-            search(1);
-        }
-
-        // Run the current query (also used for paging and when an option changes)
-        async function search(page = 1) {
-            if (!currentQuery) return;
-
-            currentSource = sourceFilter.value;
-            currentPage = page;
-
-            // Only the latest search may update the page
-            if (searchRequest) searchRequest.abort();
-            const request = searchRequest = new AbortController();
-
-            showSearchError('');
-            showLoading();
-
-            const params = new URLSearchParams({
-                q: currentQuery,
-                source: currentSource,
-                page: String(page),
-                per_page: '24',
-                fields: searchFields.join(',')
-            });
-            if (regexMode) params.set('regex', '1');
-
-            try {
-                const response = await fetch(`/api/search?${params}`, { signal: request.signal });
-                const data = await response.json();
-
-                loading.classList.add('hidden');
-
-                if (!response.ok || data.error) {
-                    showSearchError(data.error || `Search failed (HTTP ${response.status})`);
-                    resultsInfo.classList.add('hidden');
-                    pagination.classList.add('hidden');
-                    return;
-                }
-
-                if (data.results.length === 0) {
-                    const scope = searchFields.includes('content')
-                        ? '' : ' Turn on “Content” to also search descriptions and messages.';
-                    noResultsHint.textContent = 'Try a different search term or filter.' + scope;
-                    noResults.classList.remove('hidden');
-                    resultsInfo.classList.add('hidden');
-                    pagination.classList.add('hidden');
-                    return;
-                }
-
-                // Update results info
-                resultsInfo.classList.remove('hidden');
-                const seconds = data.took_ms >= 100 ? ` · ${(data.took_ms / 1000).toFixed(1)} s` : '';
-                // Without the search index every card is read for tag and content terms
-                const unindexed = data.indexed === false;
-                resultCount.textContent = `Found ${data.total.toLocaleString()} character${data.total === 1 ? '' : 's'}${seconds}${unindexed ? ' · search index not built' : ''}`;
-                resultCount.title = unindexed ? 'Searches are slow until the index is built: python build_search_index.py' : '';
-
-                // Render results with enhanced card design
-                results.innerHTML = data.results.map(char => `
-                    <div class="character-card bg-dark-card rounded-2xl overflow-hidden border border-dark-border/50 hover:border-purple-500/40 transition-all duration-300 cursor-pointer fade-in group card-lift shadow-card hover:shadow-card-hover"
-                         data-source="${escapeHtml(char.source)}"
-                         data-id="${escapeHtml(String(char.id))}">
-                        <div class="relative overflow-hidden">
-                            <img
-                                src="/image/${char.image_hash}"
-                                alt="${escapeHtml(char.name || 'Character')}"
-                                class="card-image w-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
-                                loading="lazy"
-                                onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect fill=%22%23141418%22 width=%22100%22 height=%22100%22/><text x=%2250%22 y=%2250%22 text-anchor=%22middle%22 dy=%22.3em%22 fill=%22%23444%22 font-size=%2240%22>?</text></svg>'"
-                            >
-                            <!-- Gradient overlay -->
-                            <div class="absolute inset-0 image-overlay opacity-0 group-hover:opacity-100 transition-opacity duration-300"></div>
-                            <!-- Source badge -->
-                            <div class="absolute top-2.5 right-2.5">
-                                <span class="bg-dark-bg/90 backdrop-blur-sm text-xs px-2.5 py-1 rounded-full text-gray-300 border border-dark-border/50 font-medium">${escapeHtml(char.source)}</span>
-                            </div>
-                        </div>
-                        <div class="p-4">
-                            <h3 class="font-semibold text-white truncate text-sm sm:text-base group-hover:text-purple-300 transition-colors duration-300">${escapeHtml(char.name || 'Unnamed')}</h3>
-                            <p class="text-sm text-gray-400 truncate mt-1">${escapeHtml(char.author || 'Unknown author')}</p>
-                            ${char.tagline ? `<p class="text-xs text-gray-400 mt-2 line-clamp-2 leading-relaxed">${escapeHtml(cleanCardText(char.tagline))}</p>` : ''}
-                        </div>
-                    </div>
-                `).join('');
-
-                // Update pagination
-                totalPages = data.pages;
-                if (totalPages > 1) {
-                    pagination.classList.remove('hidden');
-                    pageInfo.textContent = `Page ${currentPage} of ${totalPages}`;
-                    prevPage.disabled = currentPage === 1;
-                    nextPage.disabled = currentPage === totalPages;
-                } else {
-                    pagination.classList.add('hidden');
-                }
-
-            } catch (e) {
-                if (e.name === 'AbortError') return;    // superseded by a newer search
-                console.error('Search failed:', e);
-                loading.classList.add('hidden');
-                resultsInfo.classList.add('hidden');
-                pagination.classList.add('hidden');
-                showSearchError('Search failed: the server could not be reached.');
-            }
-        }
-
-        // Search term that matches exactly one tag
-        function tagTerm(tag) {
-            if (regexMode) {
-                const pattern = '^' + tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$';
-                return `tag:"${pattern.replace(/"/g, '\\"')}"`;
-            }
-            return `tag:"${tag.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-        }
-
-        // Show character details with enhanced modal
-        async function showCharacter(source, id) {
-            modal.classList.remove('hidden');
-            document.body.style.overflow = 'hidden';
-            modalContent.innerHTML = '<div class="flex justify-center py-16"><div class="skeleton w-16 h-16 rounded-full"></div></div>';
-
-            try {
-                const response = await fetch(`/api/character/${source}/${encodeURIComponent(id)}`);
-                const char = await response.json();
-
-                if (char.error) {
-                    modalContent.innerHTML = `<div class="py-12 text-center"><p class="text-red-400">${char.error}</p></div>`;
-                    return;
-                }
-
-                const definition = char.definition || {};
-                const defData = definition.data || definition || {};
-                const description = defData.description || defData.char_persona || definition.description || '';
-                const firstMessage = defData.first_mes || '';
-                const tags = (Array.isArray(defData.tags) ? defData.tags : [])
-                    .map(tag => String(tag).trim()).filter(Boolean);
-                const charName = char.name || defData.name || '';
-
-                modalContent.innerHTML = `
-                    <div class="flex flex-col sm:flex-row gap-6 sm:gap-8">
-                        <!-- Image section -->
-                        <div class="sm:w-2/5 flex-shrink-0">
-                            <div class="relative rounded-xl overflow-hidden shadow-lg">
-                                <img
-                                    src="/image/${char.image_hash}"
-                                    alt="${escapeHtml(charName || 'Character')}"
-                                    class="w-full rounded-xl"
-                                    onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect fill=%22%23141418%22 width=%22100%22 height=%22100%22/><text x=%2250%22 y=%2250%22 text-anchor=%22middle%22 dy=%22.3em%22 fill=%22%23444%22 font-size=%2240%22>?</text></svg>'"
-                                >
-                            </div>
-
-                            <!-- Action buttons under image -->
-                            <div class="flex flex-col gap-2 mt-4">
-                                <div class="flex gap-2">
-                                    <a
-                                        href="/api/card/${source}/${encodeURIComponent(id)}"
-                                        class="flex-1 btn-primary text-white px-3 py-2.5 rounded-xl font-semibold transition-all flex items-center justify-center gap-2 text-sm"
-                                        download
-                                        title="Download original card file (PNG with embedded data)"
-                                    >
-                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/>
-                                        </svg>
-                                        PNG Card
-                                    </a>
-                                    <a
-                                        href="/api/card/${source}/${encodeURIComponent(id)}/json"
-                                        class="flex-1 bg-dark-bg hover:bg-dark-hover border border-dark-border text-white px-3 py-2.5 rounded-xl font-semibold transition-all flex items-center justify-center gap-2 hover:border-purple-500/30 text-sm"
-                                        download
-                                        title="Download character definition as JSON"
-                                    >
-                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
-                                        </svg>
-                                        JSON
-                                    </a>
-                                </div>
-                                <a
-                                    href="/image/${char.image_hash}"
-                                    class="bg-dark-bg hover:bg-dark-hover border border-dark-border text-white px-3 py-2.5 rounded-xl font-semibold transition-all flex items-center justify-center gap-2 hover:border-purple-500/30 text-sm"
-                                    target="_blank"
-                                    title="View full-size image"
-                                >
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
-                                    </svg>
-                                    View Image
-                                </a>
-                            </div>
-                        </div>
-
-                        <!-- Content section -->
-                        <div class="sm:w-3/5 text-left">
-                            <!-- Header -->
-                            <div class="mb-5">
-                                <h2 class="text-2xl sm:text-3xl font-bold text-white mb-2">${escapeHtml(charName || 'Unnamed Character')}</h2>
-                                <p class="text-gray-400 text-base">by <span class="text-purple-400 font-medium">${escapeHtml(char.author || 'Unknown')}</span></p>
-                            </div>
-
-                            <!-- Meta badges -->
-                            <div class="flex flex-wrap gap-2 mb-5">
-                                <span class="bg-purple-500/15 text-purple-300 text-xs px-3 py-1.5 rounded-full font-medium border border-purple-500/20">${source}</span>
-                                ${char.added ? `<span class="bg-dark-bg text-gray-400 text-xs px-3 py-1.5 rounded-full font-medium border border-dark-border">${new Date(char.added).toLocaleDateString()}</span>` : ''}
-                            </div>
-
-                            <!-- Tags -->
-                            ${tags.length > 0 ? `
-                                <div class="mb-5">
-                                    <div class="flex flex-wrap gap-1.5">
-                                        ${tags.slice(0, 10).map(tag => `<button type="button" class="tag-chip bg-dark-bg text-xs px-2.5 py-1 rounded-full text-gray-400 border border-dark-border/50 hover:border-purple-500/50 hover:text-purple-300 transition-colors" data-tag="${escapeHtml(tag)}" title="Search this tag (Shift+click adds it to the current search)">${escapeHtml(tag)}</button>`).join('')}
-                                        ${tags.length > 10 ? `<span class="text-xs text-gray-500 px-2 py-1">+${tags.length - 10} more</span>` : ''}
-                                    </div>
-                                </div>
-                            ` : ''}
-
-                            <!-- Description -->
-                            ${description ? `
-                                <div class="mb-5">
-                                    <h3 class="text-sm font-semibold text-gray-300 mb-2 flex items-center gap-2">
-                                        <svg class="w-4 h-4 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7"/>
-                                        </svg>
-                                        Description
-                                    </h3>
-                                    <div class="bg-dark-bg/50 rounded-xl p-4 border border-dark-border/30">
-                                        <p class="text-gray-300 text-sm max-h-40 overflow-y-auto whitespace-pre-wrap leading-relaxed modal-scroll">${escapeHtml(cleanCardText(description).substring(0, 1000))}${description.length > 1000 ? '...' : ''}</p>
-                                    </div>
-                                </div>
-                            ` : ''}
-
-                            <!-- First Message -->
-                            ${firstMessage ? `
-                                <div class="mb-5">
-                                    <h3 class="text-sm font-semibold text-gray-300 mb-2 flex items-center gap-2">
-                                        <svg class="w-4 h-4 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/>
-                                        </svg>
-                                        First Message
-                                    </h3>
-                                    <div class="bg-gradient-to-br from-purple-900/10 to-dark-bg/50 rounded-xl p-4 border border-purple-500/10">
-                                        <p class="text-gray-300 text-sm max-h-32 overflow-y-auto whitespace-pre-wrap leading-relaxed modal-scroll">${escapeHtml(firstMessage.substring(0, 500))}${firstMessage.length > 500 ? '...' : ''}</p>
-                                    </div>
-                                </div>
-                            ` : ''}
-                        </div>
-                    </div>
-                `;
-
-            } catch (e) {
-                console.error('Failed to load character:', e);
-                modalContent.innerHTML = '<div class="py-12 text-center"><p class="text-red-400">Failed to load character details</p></div>';
-            }
-        }
-
-        // Close modal helper
-        function closeModalHandler() {
-            modal.classList.add('hidden');
-            document.body.style.overflow = '';
-        }
-
-        // Escape HTML
-        function escapeHtml(text) {
-            if (!text) return '';
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }
-
-        // Clean up character card formatting from text
-        function cleanCardText(text) {
-            if (!text) return '';
-            return text
-                // Remove [Character("Name") patterns
-                .replace(/\[Character\s*\([^)]*\)\s*/gi, '')
-                // Remove [character("Name") patterns
-                .replace(/\[character\s*\([^)]*\)\s*/gi, '')
-                // Remove JSON-like key("value") patterns
-                .replace(/\w+\s*\(\s*"[^"]*"\s*\)/g, '')
-                // Remove opening brackets and braces at start
-                .replace(/^[\[\{]+\s*/g, '')
-                // Remove closing brackets and braces
-                .replace(/[\]\}]+/g, ' ')
-                // Remove standalone + signs
-                .replace(/\s*\+\s*/g, ', ')
-                // Clean up semicolons
-                .replace(/\s*;\s*/g, '. ')
-                // Remove {{user}} and {{char}} placeholders
-                .replace(/\{\{(user|char)\}\}/gi, '')
-                // Clean up multiple spaces
-                .replace(/\s+/g, ' ')
-                // Clean up multiple periods/commas
-                .replace(/[.,]{2,}/g, '.')
-                .trim();
-        }
-
-        // Event listeners
-        searchBtn.addEventListener('click', submitSearch);
-        searchInput.addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') submitSearch();
-        });
-        sourceFilter.addEventListener('change', () => {
-            if (currentQuery) search(1);
-        });
-        scopeChips.forEach(chip => chip.addEventListener('click', () => {
-            const field = chip.dataset.field;
-            const selected = searchFields.includes(field)
-                ? searchFields.filter(f => f !== field)
-                : SEARCH_FIELDS.filter(f => f === field || searchFields.includes(f));
-            if (!selected.length) return;   // plain terms need at least one field
-            searchFields = selected;
-            syncSearchOptions();
-            if (currentQuery) search(1);
-        }));
-        regexToggle.addEventListener('click', () => {
-            regexMode = !regexMode;
-            syncSearchOptions();
-            if (currentQuery) search(1);
-        });
-        helpToggle.addEventListener('click', () => {
-            const open = syntaxHelp.classList.toggle('hidden') === false;
-            helpToggle.setAttribute('aria-expanded', String(open));
-        });
-        // Tags in the character modal start a tag search
-        modalContent.addEventListener('click', (e) => {
-            const chip = e.target.closest('.tag-chip');
-            if (!chip) return;
-            const term = tagTerm(chip.dataset.tag);
-            const existing = searchInput.value.trim();
-            searchInput.value = (e.shiftKey && existing) ? `${existing} ${term}` : term;
-            closeModalHandler();
-            submitSearch();
-        });
-        prevPage.addEventListener('click', () => search(currentPage - 1));
-        nextPage.addEventListener('click', () => search(currentPage + 1));
-        closeModal.addEventListener('click', closeModalHandler);
-        modalOverlay.addEventListener('click', closeModalHandler);
-        document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') closeModalHandler();
-        });
-
-        // Event delegation for character cards (handles special characters in IDs)
-        results.addEventListener('click', (e) => {
-            const card = e.target.closest('.character-card');
-            if (card) {
-                const source = card.dataset.source;
-                const id = card.dataset.id;
-                if (source && id) {
-                    showCharacter(source, id);
-                }
-            }
-        });
-
-        // Initialize
-        syncSearchOptions();
-        loadStats();
-        searchInput.focus();
-    </script>
+    <script type="module" src="{{ url_for('static', filename='js/main.js') }}?v={{ asset_version('js/main.js') }}"></script>
 </body>
 </html>

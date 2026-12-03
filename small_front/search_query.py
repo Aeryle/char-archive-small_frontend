@@ -4,11 +4,10 @@ Turns a search string such as
 
     (elf OR fairy) AND tag:fantasy -name:alter "long ears"
 
-into parameterised SQL, either against the search index table or (when that
-has not been built) against the source tables directly.
+into a tree of terms. search_sql.py turns that tree into SQL.
 
-Syntax
-------
+Advanced syntax (parse)
+-----------------------
     term term          both terms must match (AND is implicit)
     a AND b, a OR b    boolean operators (case-insensitive; also & and |)
     NOT a, -a, !a      negation
@@ -16,16 +15,26 @@ Syntax
     "some phrase"      a term containing spaces/operators, matched literally
     field:term         restrict a term to one field: name, author, tag, content
     field:( ... )      restrict every term of a group, e.g. tag:(elf OR fairy)
+    =term              the term must be the whole name / author (author:="Some Name")
     * and ?            wildcards in unquoted terms (any run of characters / one
                        character); the pattern must then match the whole name,
-                       author or tag. In content it may match anywhere.
+                       author or tag. In content, word* matches words starting
+                       with "word"; other patterns match anywhere in the text.
 
 Terms without a field prefix are matched against the default fields chosen by
 the caller. In regex mode every term is a case-insensitive POSIX regular
 expression instead of literal/wildcard text.
+
+Simple syntax (parse_simple)
+----------------------------
+    word word          every word must match
+    "some phrase"      a phrase
+    -word              exclude
+    *                  wildcard inside a word
+
+Nothing else is special there, so a plain search can never be a syntax error.
 """
 
-import json
 import re
 from dataclasses import dataclass
 from typing import Optional, Tuple
@@ -43,13 +52,26 @@ FIELD_ALIASES = {
     'text': 'content',
 }
 
+# How a field is written by to_text()
+FIELD_LABELS = {'name': 'name', 'author': 'author', 'tags': 'tag', 'content': 'content'}
+
 MAX_QUERY_LENGTH = 2000
 MAX_TERMS = 40
 MAX_DEPTH = 20
 
-# Wildcard markers inside Term.glob
-ANY = object()   # '*'
-ONE = object()   # '?'
+
+class _Wildcard:
+    """A wildcard marker inside Term.glob."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __repr__(self):
+        return self.name
+
+
+ANY = _Wildcard('ANY')   # '*'
+ONE = _Wildcard('ONE')   # '?'
 
 _OPERATORS = {
     'and': 'AND', '&&': 'AND', '&': 'AND',
@@ -62,21 +84,36 @@ _FIELD_RE = re.compile(r'([A-Za-z]+):(?=[^\s)])')
 
 
 class QueryError(ValueError):
-    """The search string could not be understood. The message is user-facing."""
+    """The search string could not be understood. The message is user-facing.
+
+    position is the 1-based character the problem was found at, when known.
+    """
+
+    def __init__(self, message, position=None):
+        super().__init__(message)
+        self.position = position
 
 
 @dataclass(frozen=True)
 class Term:
     field: Optional[str]            # None -> use the caller's default fields
-    text: str                       # literal text, or the regex source in regex mode
-    glob: Optional[Tuple] = None    # str / ANY / ONE parts when wildcards are present
+    text: str                       # literal text, or the regex source for a regex term
+    # str / ANY / ONE parts when the term is a pattern that has to match the
+    # whole value. A single str part is an exact ("=term") match.
+    glob: Optional[Tuple] = None
+    regex: bool = False             # text is a regular expression
+
+    @property
+    def wildcards(self):
+        """True when the pattern contains * or ? (rather than being an exact match)."""
+        return self.glob is not None and any(part is ANY or part is ONE for part in self.glob)
 
 
 # --------------------------------------------------------------------------
 # Tokenizer
 # --------------------------------------------------------------------------
 
-def _read_quoted(q, i, regex):
+def _read_quoted(q, i, regex, lenient=False):
     """Read a "quoted" value starting at q[i] == '"'. Returns (text, next_index)."""
     start = i
     i += 1
@@ -100,7 +137,9 @@ def _read_quoted(q, i, regex):
             return ''.join(buf), i + 1
         buf.append(c)
         i += 1
-    raise QueryError(f'Missing closing quote for the term starting at position {start + 1}')
+    if lenient:
+        return ''.join(buf), n
+    raise QueryError(f'Missing closing quote for the term starting at position {start + 1}', start + 1)
 
 
 def _read_bare(q, i, regex):
@@ -187,21 +226,29 @@ def tokenize(q, regex=False):
                 tokens.append(('FIELD', field, start))
                 continue
 
+        # "=value": the value has to be the whole name / author.
+        exact = (not regex and q[i] == '=' and i + 1 < n
+                 and not q[i + 1].isspace() and q[i + 1] != ')')
+        if exact:
+            i += 1
+
         if q[i] == '"':
             text, i = _read_quoted(q, i, regex)
             glob = None
         else:
             word_start = i
             text, glob, i = _read_bare(q, i, regex)
-            if field is None:
+            if field is None and not exact:
                 op = _OPERATORS.get(q[word_start:i].lower())
                 if op:
                     tokens.append((op, None, start))
                     continue
 
         if not text:
-            raise QueryError(f'Empty search term at position {start + 1}')
-        tokens.append(('TERM', Term(field, text, glob), start))
+            raise QueryError(f'Empty search term at position {start + 1}', start + 1)
+        if exact and glob is None:
+            glob = (text,)
+        tokens.append(('TERM', Term(field, text, glob, regex), start))
     return tokens
 
 
@@ -269,38 +316,45 @@ class _Parser:
             return _apply_field(self.parse_primary(depth), field)
         if kind == '(':
             if depth >= MAX_DEPTH:
-                raise QueryError('Query is nested too deeply')
+                raise QueryError('Query is nested too deeply', self.position())
             open_pos = self.position()
             self.pos += 1
             if self.peek() == ')':
-                raise QueryError(f'Empty parentheses at position {open_pos}')
+                raise QueryError(f'Empty parentheses at position {open_pos}', open_pos)
             node = self.parse_or(depth + 1)
             if self.peek() != ')':
-                raise QueryError(f"Missing ')' for the parenthesis opened at position {open_pos}")
+                raise QueryError(f"Missing ')' for the parenthesis opened at position {open_pos}", open_pos)
             self.pos += 1
             return node
         if kind is None:
-            raise QueryError('Query ends with an operator; a search term is expected after it')
+            raise QueryError('Query ends with an operator; a search term is expected after it',
+                             self.query_length)
         if kind == ')':
-            raise QueryError(f"Unexpected ')' at position {self.position()}")
-        raise QueryError(f'Expected a search term before {kind} at position {self.position()}')
+            raise QueryError(f"Unexpected ')' at position {self.position()}", self.position())
+        raise QueryError(f'Expected a search term before {kind} at position {self.position()}',
+                         self.position())
 
 
 def _apply_field(node, field):
     """Give every term of a group that has no field of its own the group's field."""
     if node[0] == 'term':
         term = node[1]
-        return node if term.field else ('term', Term(field, term.text, term.glob))
+        return node if term.field else ('term', Term(field, term.text, term.glob, term.regex))
     if node[0] == 'not':
         return ('not', _apply_field(node[1], field))
     return (node[0], [_apply_field(child, field) for child in node[1]])
 
 
-def parse(query, regex=False):
-    """Parse a search string into a tree, or None if it contains no terms."""
+def _clean(query):
     query = (query or '').replace('\x00', '').strip()
     if len(query) > MAX_QUERY_LENGTH:
         raise QueryError(f'Query is too long (maximum {MAX_QUERY_LENGTH} characters)')
+    return query
+
+
+def parse(query, regex=False):
+    """Parse a search string into a tree, or None if it contains no terms."""
+    query = _clean(query)
     tokens = tokenize(query, regex)
     if not tokens:
         return None
@@ -311,9 +365,57 @@ def parse(query, regex=False):
     if parser.pos < len(tokens):
         # Only an unbalanced ')' can stop the parser early.
         raise QueryError(f"Unmatched ')' at position {parser.position()} - "
-                         'put the term in quotes to search for it literally')
+                         'put the term in quotes to search for it literally', parser.position())
     return node
 
+
+def parse_simple(query, field=None):
+    """Parse plain search-box text: words, "phrases", -exclusions and * wildcards.
+
+    Everything else is ordinary text, so this never reports a syntax error.
+    Words made only of punctuation are ignored unless they are quoted. With
+    `field`, every term is restricted to that field.
+    """
+    query = _clean(query)
+    nodes = []
+    i, n = 0, len(query)
+    while i < n:
+        if query[i].isspace():
+            i += 1
+            continue
+        negate = query[i] == '-' and i + 1 < n and not query[i + 1].isspace()
+        if negate:
+            i += 1
+        if query[i] == '"':
+            text, i = _read_quoted(query, i, False, lenient=True)
+            glob, keep = None, bool(text)
+        else:
+            start = i
+            while i < n and not query[i].isspace():
+                i += 1
+            text = query[start:i]
+            keep = any(ch.isalnum() for ch in text)
+            glob = None
+            if '*' in text:
+                parts = []
+                for piece in re.split(r'(\*+)', text):
+                    if piece:
+                        parts.append(ANY if piece[0] == '*' else piece)
+                glob = tuple(parts)
+        if not keep:
+            continue
+        node = ('term', Term(field, text, glob))
+        nodes.append(('not', node) if negate else node)
+    if not nodes:
+        return None
+    if len(nodes) > MAX_TERMS:
+        raise QueryError(f'Too many search terms (maximum {MAX_TERMS})')
+    return nodes[0] if len(nodes) == 1 else ('and', nodes)
+
+
+# --------------------------------------------------------------------------
+# Tree helpers
+# --------------------------------------------------------------------------
 
 def iter_terms(node):
     """Yield every Term in a parsed tree."""
@@ -326,6 +428,32 @@ def iter_terms(node):
             yield from iter_terms(child)
 
 
+def normalize(node):
+    """Flatten nested AND/OR nodes, drop double negations and one-child groups."""
+    kind = node[0]
+    if kind == 'term':
+        return node
+    if kind == 'not':
+        inner = normalize(node[1])
+        return inner[1] if inner[0] == 'not' else ('not', inner)
+    children = []
+    for child in node[1]:
+        child = normalize(child)
+        if child[0] == kind:
+            children.extend(child[1])
+        else:
+            children.append(child)
+    return children[0] if len(children) == 1 else (kind, children)
+
+
+def conjoin(nodes):
+    """AND together the given trees (None entries are skipped). None if nothing is left."""
+    nodes = [node for node in nodes if node is not None]
+    if not nodes:
+        return None
+    return normalize(('and', nodes)) if len(nodes) > 1 else normalize(nodes[0])
+
+
 def normalize_fields(value):
     """Parse a comma-separated 'fields' parameter into a tuple of valid fields."""
     if not value:
@@ -336,334 +464,95 @@ def normalize_fields(value):
 
 
 # --------------------------------------------------------------------------
-# SQL generation
+# Serializer: tree -> query text
 # --------------------------------------------------------------------------
-#
-# A search runs in one of two ways:
-#
-# * Against the search index (INDEX_TABLE): one compact table, built once by
-#   build_search_index.py, holding every card's name, author, tags and text.
-#   This is the fast path; nothing in the big source tables is read.
-#
-# * Directly against the source tables, when the index has not been built.
-#   Tags and content then have to be dug out of the large `definition` JSON
-#   column of every row, which is slow on anything but a small archive.
-#
-# Both share the predicate compiler below; a "target" describes what the terms
-# of a query are matched against. Table columns are referenced through the
-# alias "r". In the direct templates "{d}" stands for the card's data object
-# and "{c}" for its searchable text.
 
-INDEX_TABLE = 'card_search_index'
-# Stored as the table's comment. Bump when the layout or contents change so an
-# index built by older code is ignored until it is rebuilt.
-INDEX_VERSION = '1'
-# Text columns that get a trigram index (when pg_trgm is available).
-INDEX_TRIGRAM_COLUMNS = ('name', 'author_search', 'tags', 'content')
-
-# Card data: under "data" for V2 cards, at the top level for V1 cards.
-_D_INLINE = "COALESCE(r.definition->'data', r.definition)"
-
-_CONTENT_KEYS = (
-    'description', 'personality', 'scenario', 'first_mes', 'mes_example',
-    'creator_notes', 'system_prompt', 'post_history_instructions',
-    'alternate_greetings',
-    # Legacy (pre-V1) field names
-    'char_persona', 'world_scenario', 'char_greeting', 'example_dialogue',
-)
-
-# Tags as a jsonb value: normally an array of strings, occasionally a single
-# comma-separated string. The casts keep this working for json and jsonb columns.
-_TAGS = (
-    "(CASE WHEN jsonb_typeof(({d}->'tags')::jsonb) = 'string'"
-    " THEN to_jsonb(string_to_array({d}->>'tags', ','))"
-    " ELSE ({d}->'tags')::jsonb END)"
-)
-
-# Tags as text for the index: one trimmed tag per line, NULL when there are none.
-_TAGS_TEXT = (
-    "(SELECT string_agg(btrim(translate(e.v #>> '{}', E'\\r\\n\\t', '   ')), E'\\n')"
-    " FROM jsonb_array_elements(CASE jsonb_typeof(({d}->'tags')::jsonb)"
-    " WHEN 'array' THEN ({d}->'tags')::jsonb"
-    " WHEN 'string' THEN to_jsonb(string_to_array({d}->>'tags', ','))"
-    " ELSE '[]'::jsonb END) AS e(v)"
-    " WHERE jsonb_typeof(e.v) = 'string'"
-    " AND btrim(translate(e.v #>> '{}', E'\\r\\n\\t', '   ')) <> '')"
-)
-
-_DESCRIPTION = "LEFT({d}->>'description', 150)"
-
-
-def _source(table, id, author, name, tagline, author_search, content_extra=()):
-    return {
-        'table': table,
-        # Shown in results. The name is also what name: terms search.
-        'id': id, 'author': author, 'name': name, 'tagline': tagline,
-        'author_search': author_search,  # what author: terms search (may be empty)
-        'content_extra': content_extra,  # plain-text columns that count as content
-    }
-
-
-SOURCES = {
-    'chub': _source(
-        'chub_character_def',
-        id='r.id::text', author='r.author', name='r.name',
-        tagline=f"COALESCE({_DESCRIPTION}, '')",
-        author_search=('r.author',),
-    ),
-    'generic': _source(
-        'generic_character_def',
-        id='r.card_data_hash', author="''", name='r.name',
-        tagline=f"COALESCE({_DESCRIPTION}, LEFT(r.tagline, 150), '')",
-        author_search=(),
-        content_extra=('r.tagline',),
-    ),
-    'booru': _source(
-        'booru_character_def',
-        id='r.id::text', author='r.author', name='r.name',
-        tagline=f"COALESCE({_DESCRIPTION}, '')",
-        author_search=('r.author',),
-    ),
-    'webring': _source(
-        'webring_character_def',
-        id='r.card_data_hash', author='r.author', name='r.name',
-        tagline=f"COALESCE({_DESCRIPTION}, LEFT(r.tagline, 150), '')",
-        author_search=('r.author',),
-        content_extra=('r.tagline',),
-    ),
-    'char_tavern': _source(
-        'char_tavern_character_def',
-        id='r.path', author="''", name='r.path',
-        tagline=f"COALESCE({_DESCRIPTION}, '')",
-        # The path ("author/character") is the only name/author text on this table.
-        author_search=('r.path',),
-    ),
-    # These two tables have no name column; the name only exists in the card.
-    'risuai': _source(
-        'risuai_character_def',
-        id='r.id::text', author='r.author',
-        name="COALESCE(NULLIF({d}->>'name', ''), r.author)",
-        tagline=f"COALESCE({_DESCRIPTION}, '')",
-        author_search=('r.author',),
-    ),
-    'nyaime': _source(
-        'nyaime_character_def',
-        id='r.id::text', author='r.author',
-        name="COALESCE(NULLIF({d}->>'name', ''), r.author)",
-        tagline=f"COALESCE({_DESCRIPTION}, '')",
-        author_search=('r.author',),
-    ),
-}
-
-
-def _content_expr(spec):
-    """All of a card's searchable text as one string (uses the x.d data object)."""
-    return "concat_ws(E'\\n', " + ', '.join(
-        [f"x.d->>'{key}'" for key in _CONTENT_KEYS] + list(spec['content_extra'])) + ")"
-
-
-# ---- predicates -----------------------------------------------------------
-
-def _like_escape(text):
-    return text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
-
-
-def _glob_to_like(parts):
-    return ''.join('%' if part is ANY else '_' if part is ONE else _like_escape(part)
-                   for part in parts)
-
-
-def _regex_escape(text):
+def regex_escape(text):
+    """Escape text for use inside a POSIX regular expression."""
     return re.sub(r'([.^$*+?()\[\]{}|\\])', r'\\\1', text)
 
 
-def _glob_to_regex(parts):
-    return ''.join('.*' if part is ANY else '.' if part is ONE else _regex_escape(part)
+def glob_to_regex(parts):
+    return ''.join('.*' if part is ANY else '.' if part is ONE else regex_escape(part)
                    for part in parts)
 
 
-def _text_predicate(expr, term, regex, trimmed):
-    """Match a term against a short text value (name, author)."""
-    if regex:
-        return f"{expr} ~* %s", [term.text]
+def as_regex(term):
+    """The regex-mode equivalent of a literal term (same field, closest meaning)."""
+    if term.regex:
+        return term
+    whole = term.field in ('name', 'author', 'tags')
     if term.glob is not None:
-        # A wildcard pattern has to match the whole value.
-        value = expr if trimmed else f"btrim({expr})"
-        return f"{value} ILIKE %s", [_glob_to_like(term.glob)]
-    return f"{expr} ILIKE %s", [f'%{_like_escape(term.text)}%']
+        pattern = glob_to_regex(term.glob)
+        if whole:
+            pattern = f'^{pattern}$'
+    elif term.field == 'tags':
+        pattern = f'^{regex_escape(term.text.strip())}$'
+    elif term.field == 'content' and term.text.isalnum():
+        pattern = rf'\m{regex_escape(term.text)}\M'      # a whole word
+    else:
+        pattern = regex_escape(term.text)
+    return Term(term.field, pattern, None, True)
 
 
-def _content_predicate(expr, term, regex):
-    """Match a term anywhere in the card text (lower-cased, except in a direct regex search)."""
-    if regex:
-        return f"{expr} ~* %s", [term.text]
-    pattern = _glob_to_like(term.glob) if term.glob is not None else _like_escape(term.text)
-    return f"{expr} LIKE lower(%s)", [f'%{pattern}%']
+def _bare_candidate(term):
+    """The term's value written without quotes (may not be valid; the caller checks)."""
+    if term.regex or term.glob is None:
+        return term.text
+    if not term.wildcards:
+        return '=' + term.text
+    out = []
+    for index, part in enumerate(term.glob):
+        if part is ANY:
+            out.append('*')
+        elif part is ONE:
+            out.append('?')
+        else:
+            escaped = re.sub(r'([\\*?()"])', r'\\\1', part)
+            if index == 0 and escaped[:1] in ('-', '!', '='):
+                escaped = '\\' + escaped
+            out.append(escaped)
+    return ''.join(out)
 
 
-def _json_tag_predicate(term, regex):
-    """Match a term against each tag of the card's JSON tag list.
+def _quoted_candidate(term):
+    if term.regex:
+        return '"' + term.text.replace('"', '\\"') + '"'
+    quoted = '"' + term.text.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    if term.glob is not None and not term.wildcards:
+        return '=' + quoted
+    return quoted
 
-    A tag is matched as a whole, ignoring case and surrounding whitespace.
+
+def _term_text(term):
+    prefix = f'{FIELD_LABELS[term.field]}:' if term.field else ''
+    quoted = prefix + _quoted_candidate(term)
+    # Write the value the short way when that reads back as the same term.
+    for candidate in (prefix + _bare_candidate(term), quoted):
+        try:
+            tokens = tokenize(candidate, term.regex)
+        except QueryError:
+            continue
+        if len(tokens) == 1 and tokens[0][0] == 'TERM' and tokens[0][1] == term:
+            return candidate
+    return quoted
+
+
+def to_text(node, regex=False):
+    """Write a tree as query text that parse(..., regex) reads back as the same tree.
+
+    With regex=True literal terms are converted to equivalent regular expressions.
     """
-    tags = _TAGS
-    if regex:
-        pattern = term.text
-        # The user's ^ and $ should anchor to the trimmed tag, so strip whitespace
-        # next to the quotes in the array's JSON text before matching.
-        tags = f"regexp_replace({_TAGS}::text, '\\s*\"\\s*', '\"', 'g')::jsonb"
-    elif term.glob is not None:
-        pattern = r'^\s*' + _glob_to_regex(term.glob) + r'\s*$'
-    else:
-        pattern = r'^\s*' + _regex_escape(term.text.strip()) + r'\s*$'
-    # jsonpath only takes the pattern as a literal, so it is embedded in the path
-    # text; the path itself is still passed as a bound parameter.
-    path = f'$[*] ? (@ like_regex {json.dumps(pattern, ensure_ascii=False)} flag "i")'
-    return f"jsonb_path_exists({tags}, %s::jsonpath)", [path]
-
-
-def _per_line(pattern):
-    """Make a regex newline-sensitive: ^ and $ match per line and . stays on a line."""
-    options = re.match(r'\(\?([a-z]*)\)', pattern)
-    if options:
-        return '(?n' + options.group(1).replace('n', '') + ')' + pattern[options.end():]
-    return '(?n)' + pattern
-
-
-def _indexed_tag_predicate(term, regex):
-    """Match a term against the index's tag text, which has one trimmed tag per line."""
-    if regex:
-        pattern = _per_line(term.text)
-    elif term.glob is not None:
-        pattern = '(?n)^' + _glob_to_regex(term.glob) + '$'
-    else:
-        pattern = '(?n)^' + _regex_escape(term.text.strip()) + '$'
-    return "r.tags ~* %s", [pattern]
-
-
-def _direct_target(spec):
-    return {
-        'name': (spec['name'],), 'author': spec['author_search'], 'trimmed': False,
-        'tags': _json_tag_predicate, 'content': '{c}',
-    }
-
-
-_INDEX_TARGET = {
-    'name': ('r.name',), 'author': ('r.author_search',), 'trimmed': True,
-    'tags': _indexed_tag_predicate, 'content': 'r.content',
-}
-
-
-def _field_predicates(field, term, target, regex):
-    """Yield (sql, params) for one term against one field."""
-    if field == 'tags':
-        yield target['tags'](term, regex)
-    elif field == 'content':
-        yield _content_predicate(target['content'], term, regex)
-    else:
-        for expr in target[field]:
-            yield _text_predicate(expr, term, regex, target['trimmed'])
-
-
-def _compile(node, target, fields, regex):
-    """Compile a tree into (sql, params)."""
     kind = node[0]
     if kind == 'term':
-        term = node[1]
-        parts = []
-        for field in ((term.field,) if term.field else fields):
-            parts.extend(_field_predicates(field, term, target, regex))
-        if not parts:
-            return 'FALSE', []      # this source has nothing to match the term against
-        if len(parts) == 1:
-            return parts[0]
-        return ('(' + ' OR '.join(sql for sql, _ in parts) + ')',
-                [p for _, params in parts for p in params])
+        return _term_text(as_regex(node[1]) if regex else node[1])
     if kind == 'not':
-        sql, params = _compile(node[1], target, fields, regex)
-        # COALESCE: a NULL column does not match, so its negation does.
-        return f"NOT COALESCE({sql}, FALSE)", params
-    compiled = [_compile(child, target, fields, regex) for child in node[1]]
-    joiner = ' AND ' if kind == 'and' else ' OR '
-    return ('(' + joiner.join(sql for sql, _ in compiled) + ')',
-            [p for _, params in compiled for p in params])
-
-
-# ---- searching the index --------------------------------------------------
-
-def build_index_query(node, sources, fields=DEFAULT_FIELDS, regex=False):
-    """Build the SELECT against the search index. Returns (sql, params)."""
-    where, params = _compile(node, _INDEX_TARGET, fields, regex)
-    sql = (
-        "SELECT r.id, r.author, r.name, r.image_hash, r.added, r.source, r.tagline "
-        f"FROM {INDEX_TABLE} r WHERE "
-    )
-    if set(sources) != set(SOURCES):
-        return f"{sql}r.source = ANY(%s) AND {where}", [list(sources)] + params
-    return sql + where, params
-
-
-def index_rows_query(source):
-    """SELECT that produces the index rows of one source (source table alias: r)."""
-    spec = SOURCES[source]
-    author_search = f"btrim({spec['author_search'][0]})" if spec['author_search'] else 'NULL::text'
-    return (
-        f"SELECT '{source}'::text AS source, {spec['id']} AS id, {spec['author']} AS author, "
-        f"{author_search} AS author_search, btrim({spec['name']}) AS name, "
-        f"r.image_hash, r.added, {spec['tagline']} AS tagline, "
-        f"{_TAGS_TEXT} AS tags, lower({_content_expr(spec)}) AS content "
-        f"FROM {spec['table']} r CROSS JOIN LATERAL {_D_INLINE} AS x(d)"
-    ).replace('{d}', 'x.d')
-
-
-# ---- searching the source tables directly ---------------------------------
-#
-# Reading `definition` is by far the most expensive part, so a query that
-# needs it reads it once per row through a LATERAL function scan and every
-# term then works on that in-memory copy:
-#
-#     FROM <table> r
-#     CROSS JOIN LATERAL COALESCE(r.definition->'data', r.definition) AS x(d)
-#     CROSS JOIN LATERAL lower(concat_ws(...x.d fields...)) AS c(content)
-#
-# Conditions on plain columns are still applied to the table scan first, and
-# because nothing here needs a subquery the scan can run on parallel workers.
-
-def build_source_query(source, node, fields=DEFAULT_FIELDS, regex=False):
-    """Build the direct SELECT for one source. Returns (sql, params)."""
-    spec = SOURCES[source]
-    where, params = _compile(node, _direct_target(spec), fields, regex)
-    needs_content = '{c}' in where
-    needs_data = needs_content or '{d}' in where
-
-    select = (
-        f"SELECT {spec['id']} AS id, {spec['author']} AS author, {spec['name']} AS name, "
-        f"r.image_hash, r.added, '{source}'::text AS source, {spec['tagline']} AS tagline "
-        f"FROM {spec['table']} r"
-    )
-    if not needs_data:
-        # Only plain columns are searched: the card is read just for the rows shown.
-        return f"{select} WHERE {where}".replace('{d}', _D_INLINE), params
-
-    joins = f" CROSS JOIN LATERAL {_D_INLINE} AS x(d)"
-    if needs_content:
-        content = _content_expr(spec)
-        if not regex:
-            # Lower-case once per row instead of once per term. Byte-wise ("C")
-            # lower-casing is several times faster and gives the same matches
-            # whenever the search terms themselves are plain ASCII.
-            ascii_only = all(term.text.isascii() for term in iter_terms(node))
-            content = f"lower({content}" + (' COLLATE "C")' if ascii_only else ')')
-        joins += f" CROSS JOIN LATERAL {content} AS c(content)"
-    sql = f"{select}{joins} WHERE {where}".replace('{d}', 'x.d').replace('{c}', 'c.content')
-    return sql, params
-
-
-def build_search_query(node, sources, fields=DEFAULT_FIELDS, regex=False):
-    """Build the direct UNION ALL over the given sources. Returns (sql, params)."""
-    parts, params = [], []
-    for source in sources:
-        sql, source_params = build_source_query(source, node, fields, regex)
-        parts.append(sql)
-        params.extend(source_params)
-    return ' UNION ALL '.join(parts), params
+        inner = to_text(node[1], regex)
+        return '-' + (inner if node[1][0] == 'term' else f'({inner})')
+    parts = []
+    for child in node[1]:
+        text = to_text(child, regex)
+        if child[0] in ('and', 'or') and child[0] != kind:
+            text = f'({text})'
+        parts.append(text)
+    return (' ' if kind == 'and' else ' OR ').join(parts)

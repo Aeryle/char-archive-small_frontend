@@ -1,19 +1,19 @@
-"""Tests for the search query parser and SQL generator.
+"""Tests for the search query language (no database needed).
 
-Run from this directory with:  python -m unittest test_search_query
+Run from this directory with:  python -m unittest
 """
 
+import random
 import unittest
 
 from search_query import (
-    ANY, INDEX_TABLE, ONE, SOURCES, QueryError, Term,
-    build_index_query, build_search_query, build_source_query, index_rows_query,
-    normalize_fields, parse,
+    ANY, ONE, QueryError, Term, as_regex, conjoin, iter_terms, normalize, normalize_fields,
+    parse, parse_simple, to_text,
 )
 
 
-def t(text, field=None, glob=None):
-    return ('term', Term(field, text, glob))
+def t(text, field=None, glob=None, regex=False):
+    return ('term', Term(field, text, glob, regex))
 
 
 class ParseTest(unittest.TestCase):
@@ -66,15 +66,30 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(parse('sab*'), t('sab*', glob=('sab', ANY)))
         self.assertEqual(parse('s?b**r'), t('s?b**r', glob=('s', ONE, 'b', ANY, 'r')))
         self.assertEqual(parse(r'who\?'), t('who?'))
+        self.assertTrue(parse('sab*')[1].wildcards)
+        self.assertEqual(parse('tag:*'), t('*', 'tags', (ANY,)))
+
+    def test_exact(self):
+        self.assertEqual(parse('name:=saber'), t('saber', 'name', ('saber',)))
+        self.assertEqual(parse('author:="Some Name"'), t('Some Name', 'author', ('Some Name',)))
+        self.assertEqual(parse('author:(="a b" OR =c)'),
+                         ('or', [t('a b', 'author', ('a b',)), t('c', 'author', ('c',))]))
+        self.assertEqual(parse('-=and'), ('not', t('and', glob=('and',))))
+        self.assertFalse(parse('name:=saber')[1].wildcards)
+        # A lone "=" and "= x" are ordinary text.
+        self.assertEqual(parse('a = b'), ('and', [t('a'), t('='), t('b')]))
 
     def test_parentheses_inside_a_word(self):
         self.assertEqual(parse('Saber(Alter) x'), ('and', [t('Saber(Alter)'), t('x')]))
         self.assertEqual(parse('(Saber(Alter))'), t('Saber(Alter)'))
 
     def test_regex_mode_keeps_pattern_verbatim(self):
-        self.assertEqual(parse(r'name:^sab(er|le)\d+$', regex=True), t(r'^sab(er|le)\d+$', 'name'))
-        self.assertEqual(parse(r'"a\s+b|c\"d\\"', regex=True), t(r'a\s+b|c"d\\'))
-        self.assertEqual(parse('a.*b OR c?', regex=True), ('or', [t('a.*b'), t('c?')]))
+        self.assertEqual(parse(r'name:^sab(er|le)\d+$', regex=True),
+                         t(r'^sab(er|le)\d+$', 'name', regex=True))
+        self.assertEqual(parse(r'"a\s+b|c\"d\\"', regex=True), t(r'a\s+b|c"d\\', regex=True))
+        self.assertEqual(parse('a.*b OR c?', regex=True),
+                         ('or', [t('a.*b', regex=True), t('c?', regex=True)]))
+        self.assertEqual(parse('=a', regex=True), t('=a', regex=True))
 
     def test_errors(self):
         for query in ['(a OR b', 'a)', 'a AND', 'OR a', 'a AND OR b', '()', '"abc', 'tag:""',
@@ -83,145 +98,126 @@ class ParseTest(unittest.TestCase):
                 with self.assertRaises(QueryError):
                     parse(query)
 
+    def test_error_positions(self):
+        for query, position in [('(a OR b', 1), ('a AND', 5), ('a)', 2), ('x "abc', 3), ('a OR OR b', 6)]:
+            with self.subTest(query=query):
+                with self.assertRaises(QueryError) as caught:
+                    parse(query)
+                self.assertEqual(caught.exception.position, position)
+
     def test_normalize_fields(self):
         self.assertEqual(normalize_fields(None), ('name', 'author', 'tags'))
         self.assertEqual(normalize_fields('content, tag,bogus'), ('tags', 'content'))
         self.assertEqual(normalize_fields('bogus'), ('name', 'author', 'tags'))
 
 
-class DirectSqlTest(unittest.TestCase):
-    """Queries against the source tables (no search index)."""
+class SimpleModeTest(unittest.TestCase):
+    def test_words_and_phrases(self):
+        self.assertEqual(parse_simple('elf fairy'), ('and', [t('elf'), t('fairy')]))
+        self.assertEqual(parse_simple('"dark elf" -alter -"long ears"'),
+                         ('and', [t('dark elf'), ('not', t('alter')), ('not', t('long ears'))]))
+        self.assertEqual(parse_simple('sab*'), t('sab*', glob=('sab', ANY)))
 
-    def build(self, query, source='chub', fields=('name', 'author', 'tags'), regex=False):
-        return build_source_query(source, parse(query, regex), fields, regex)
+    def test_nothing_else_is_special(self):
+        self.assertEqual(parse_simple('to be or not'), ('and', [t('to'), t('be'), t('or'), t('not')]))
+        self.assertEqual(parse_simple('tag:elf (x) who? =y'),
+                         ('and', [t('tag:elf'), t('(x)'), t('who?'), t('=y')]))
+        self.assertEqual(parse_simple('semi-colon'), t('semi-colon'))
 
-    def test_placeholders_match_params(self):
-        for query, regex in [('elf', False), ('(a OR tag:b*) -content:"c d" author:e?', False),
-                             ('tag:^a content:b|c name:d', True)]:
-            for source in SOURCES:
-                with self.subTest(query=query, source=source):
-                    sql, params = self.build(query, source, ('name', 'author', 'tags', 'content'), regex)
-                    self.assertEqual(sql.count('%s'), len(params))
-                    self.assertNotIn('{d}', sql)
-                    self.assertNotIn('{c}', sql)
+    def test_never_a_syntax_error(self):
+        self.assertEqual(parse_simple('"unfinished phrase'), t('unfinished phrase'))
+        self.assertEqual(parse_simple('((( a AND'), ('and', [t('a'), t('AND')]))
+        # Punctuation on its own is dropped, unless it is quoted.
+        self.assertEqual(parse_simple('Fate - Saber & *** "!!"'),
+                         ('and', [t('Fate'), t('Saber'), t('!!')]))
+        self.assertIsNone(parse_simple(' - "" '))
 
-    def test_plain_columns_do_not_read_the_card_for_filtering(self):
-        sql, params = self.build('name:saber author:bob')
-        self.assertNotIn('LATERAL', sql)
-        self.assertEqual(params, ['%saber%', '%bob%'])
-
-    def test_like_special_characters_are_escaped(self):
-        _, params = self.build(r'name:100%_a\b')
-        self.assertEqual(params, [r'%100\%\_ab%'])
-        _, params = self.build('name:"100%_"')
-        self.assertEqual(params, [r'%100\%\_%'])
-
-    def test_wildcard_matches_whole_value(self):
-        sql, params = self.build('name:sab*_?')
-        self.assertIn('btrim(r.name) ILIKE %s', sql)
-        self.assertEqual(params, [r'sab%\__'])
-
-    def test_content_matches_anywhere(self):
-        sql, params = self.build('content:a*b')
-        self.assertIn('AS c(content)', sql)
-        self.assertIn('COLLATE "C"', sql)
-        self.assertEqual(params, ['%a%b%'])
-        sql, _ = self.build('content:é')
-        self.assertNotIn('COLLATE "C"', sql)
-
-    def test_tag_pattern(self):
-        _, params = self.build('tag:"C++ (x)"')
-        self.assertEqual(params, [r'$[*] ? (@ like_regex "^\\s*C\\+\\+ \\(x\\)\\s*$" flag "i")'])
-        _, params = self.build('tag:a*b?')
-        self.assertEqual(params, [r'$[*] ? (@ like_regex "^\\s*a.*b.\\s*$" flag "i")'])
-        _, params = self.build('tag:^a"b', regex=True)
-        self.assertEqual(params, [r'$[*] ? (@ like_regex "^a\"b" flag "i")'])
-
-    def test_regex_uses_regex_operator(self):
-        sql, params = self.build('name:^a.*z$', regex=True)
-        self.assertIn('r.name ~* %s', sql)
-        self.assertEqual(params, ['^a.*z$'])
-
-    def test_missing_field_on_a_source(self):
-        sql, params = self.build('author:bob', source='generic')
-        self.assertTrue(sql.endswith('WHERE FALSE'))
-        self.assertEqual(params, [])
-
-    def test_negation_is_null_safe(self):
-        sql, _ = self.build('-name:bob')
-        self.assertIn('NOT COALESCE(r.name ILIKE %s, FALSE)', sql)
-
-    def test_union_keeps_param_order(self):
-        sql, params = build_search_query(parse('name:a tag:b'), ['chub', 'generic'])
-        self.assertEqual(sql.count(' UNION ALL '), 1)
-        self.assertEqual(sql.count('%s'), len(params))
-        self.assertEqual(params[0], '%a%')
-        self.assertEqual(params[2], '%a%')
+    def test_field(self):
+        self.assertEqual(parse_simple('elf -"she said"', field='content'),
+                         ('and', [t('elf', 'content'), ('not', t('she said', 'content'))]))
 
 
-class IndexSqlTest(unittest.TestCase):
-    """Queries against the search index table."""
+class TreeTest(unittest.TestCase):
+    def test_normalize(self):
+        tree = ('and', [t('a'), ('and', [t('b'), ('not', ('not', t('c')))]), ('or', [t('d')])])
+        self.assertEqual(normalize(tree), ('and', [t('a'), t('b'), t('c'), t('d')]))
 
-    ALL = list(SOURCES)
+    def test_conjoin(self):
+        self.assertIsNone(conjoin([None, None]))
+        self.assertEqual(conjoin([None, t('a')]), t('a'))
+        self.assertEqual(conjoin([parse('a b'), None, parse('c OR d')]),
+                         ('and', [t('a'), t('b'), ('or', [t('c'), t('d')])]))
 
-    def build(self, query, sources=None, fields=('name', 'author', 'tags'), regex=False):
-        return build_index_query(parse(query, regex), sources or self.ALL, fields, regex)
+    def test_iter_terms(self):
+        self.assertEqual([term.text for term in iter_terms(parse('a -(b OR tag:c)'))], ['a', 'b', 'c'])
 
-    def test_placeholders_match_params(self):
-        for query, regex in [('elf', False), ('(a OR tag:b*) -content:"c d" author:e?', False),
-                             ('tag:^a content:b|c name:d', True)]:
-            with self.subTest(query=query):
-                sql, params = self.build(query, fields=('name', 'author', 'tags', 'content'), regex=regex)
-                self.assertEqual(sql.count('%s'), len(params))
-                self.assertIn(f'FROM {INDEX_TABLE} r', sql)
-                self.assertNotIn('definition', sql)
 
-    def test_plain_term_searches_selected_fields(self):
-        sql, params = self.build('elf')
-        self.assertTrue(sql.endswith(
-            'WHERE (r.name ILIKE %s OR r.author_search ILIKE %s OR r.tags ~* %s)'))
-        self.assertEqual(params, ['%elf%', '%elf%', '(?n)^elf$'])
+class ToTextTest(unittest.TestCase):
+    def test_examples(self):
+        for text in ['elf fairy', '(elf OR fairy) tag:fantasy -name:alter', 'content:"long ears"',
+                     'author:="Some Name"', 'name:=saber', 'tag:sab* name:s?b', '-(a OR b) c',
+                     '"and" "a b" tag:x:y', 'tag:*', '"who?"', 'a OR (b c)']:
+            with self.subTest(text=text):
+                self.assertEqual(to_text(parse(text)), text)
 
-    def test_source_filter(self):
-        sql, params = self.build('name:a', sources=['booru'])
-        self.assertIn('r.source = ANY(%s) AND', sql)
-        self.assertEqual(params, [['booru'], '%a%'])
-        sql, _ = self.build('name:a')
-        self.assertNotIn('r.source', sql.split('WHERE')[1])
+    def test_quoting(self):
+        self.assertEqual(to_text(t('and')), '"and"')
+        self.assertEqual(to_text(t('tag:x')), '"tag:x"')
+        self.assertEqual(to_text(t('a "b" \\')), r'"a \"b\" \\"')
+        self.assertEqual(to_text(t('-x')), '"-x"')
+        self.assertEqual(to_text(('not', t('-x'))), '-"-x"')
+        self.assertEqual(to_text(t('dark elf', 'tags')), 'tag:"dark elf"')
 
-    def test_tags_match_one_whole_line(self):
-        _, params = self.build('tag:" C++ (x) "')
-        self.assertEqual(params, [r'(?n)^C\+\+ \(x\)$'])
-        _, params = self.build('tag:a*b?')
-        self.assertEqual(params, ['(?n)^a.*b.$'])
-        _, params = self.build('tag:^fem', regex=True)
-        self.assertEqual(params, ['(?n)^fem'])
-        _, params = self.build('tag:"(?i)^fem"', regex=True)
-        self.assertEqual(params, ['(?ni)^fem'])
+    def test_literals_as_regex(self):
+        tree = parse('tag:"dark elf" author:="A.B" name:sab* content:elf name:x')
+        self.assertEqual(to_text(tree, regex=True),
+                         r'tag:"^dark elf$" author:^A\.B$ name:^sab.*$ content:\melf\M name:x')
+        self.assertEqual(as_regex(Term('name', 'a+b')), Term('name', r'a\+b', None, True))
 
-    def test_wildcard_needs_no_trim(self):
-        sql, params = self.build('name:sab* author:b?b')
-        self.assertIn('r.name ILIKE %s', sql)
-        self.assertNotIn('btrim', sql)
-        self.assertEqual(params, ['sab%', 'b_b'])
+    def test_round_trip(self):
+        rnd = random.Random(7)
+        words = ['elf', 'dark elf', 'and', 'OR', 'tag:x', 'a"b', 'c\\d', '(x)', 'Saber(Alter)', '-neg',
+                 '!bang', '=eq', 'who?', '*star', 'é', 'x y)', 'not', '&', "it's", ' lead', 'a  b']
+        patterns = ['^a.*z$', 'a|b', '(x|y)+', 'sab(er|le)\\d+', 'a b', '\\mfoo\\M', '[a-z]{2,}', 'x"y']
+        pieces = [ANY, ONE, 'ab', 'c(d', 'x?y', '-z', 'q*']
 
-    def test_content(self):
-        sql, params = self.build('content:"Long Ears" content:a*b')
-        self.assertEqual(sql.count('r.content LIKE lower(%s)'), 2)
-        self.assertEqual(params, ['%Long Ears%', '%a%b%'])
-        sql, params = self.build('content:a.b', regex=True)
-        self.assertIn('r.content ~* %s', sql)
+        def term(regex):
+            field = rnd.choice([None, 'name', 'author', 'tags', 'content'])
+            if regex:
+                return t(rnd.choice(patterns), field, regex=True)
+            roll = rnd.random()
+            text = rnd.choice(words)
+            if roll < 0.2:
+                return t(text, field, (text,))
+            if roll < 0.4:
+                glob = []
+                for piece in (rnd.choice(pieces) for _ in range(rnd.randint(1, 3))):
+                    if piece is ANY and glob and glob[-1] is ANY:
+                        continue
+                    if isinstance(piece, str) and glob and isinstance(glob[-1], str):
+                        glob[-1] += piece
+                    else:
+                        glob.append(piece)
+                if not any(piece is ANY or piece is ONE for piece in glob):
+                    glob.append(ANY)
+                shown = ''.join('*' if p is ANY else '?' if p is ONE else p for p in glob)
+                return t(shown, field, tuple(glob))
+            return t(text, field)
 
-    def test_index_rows_cover_every_source(self):
-        columns = None
-        for source, spec in SOURCES.items():
-            with self.subTest(source=source):
-                sql = index_rows_query(source)
-                self.assertIn(f"FROM {spec['table']} r", sql)
-                self.assertNotIn('{d}', sql)
-                names = [part.split()[0].rstrip(',') for part in sql.split(' AS ')[1:]]
-                columns = columns or names
-                self.assertEqual(names, columns)
+        def tree(depth, regex):
+            roll = rnd.random()
+            if depth == 0 or roll < 0.4:
+                return term(regex)
+            if roll < 0.55:
+                return ('not', tree(depth - 1, regex))
+            return (rnd.choice(['and', 'or']), [tree(depth - 1, regex) for _ in range(rnd.randint(2, 3))])
+
+        for regex in (False, True):
+            for _ in range(1500):
+                node = normalize(tree(3, regex))
+                text = to_text(node)
+                with self.subTest(text=text, regex=regex):
+                    self.assertEqual(normalize(parse(text, regex)), node)
 
 
 if __name__ == '__main__':

@@ -6,140 +6,165 @@ This document describes the frontend web application for searching and downloadi
 
 The frontend is a Flask-based web application with a Tailwind CSS UI that provides:
 - Search across all character sources by name, author, tags and card content,
-  with boolean operators, wildcards and an optional regex mode
+  with a filter sidebar, boolean operators, wildcards and an optional regex mode
+- Browsing, sorting and shareable search URLs
 - Character card previews with images
-- Detailed character information modal
-- Character card downloads (PNG with embedded data)
+- Detailed character information dialog
+- Character card downloads (PNG with embedded data, or JSON)
 
 ## Architecture
 
 ```
 small_front/
-├── app.py              # Flask API backend
-├── search_query.py     # Search query parser and SQL generator
-├── build_search_index.py  # Builds the search index table (run once)
+├── app.py                 # Flask API backend
+├── search_query.py        # Query language: parser and serializer
+├── search_sql.py          # Search index layout and SQL generation
+├── build_search_index.py  # Builds the search index table (run once); --inspect
+├── make_test_archive.py   # Synthetic archive for development and tests
+├── test_search_*.py       # Tests (python -m unittest)
 ├── templates/
-│   └── index.html      # Tailwind CSS frontend
-├── requirements.txt    # Python dependencies
-└── Dockerfile          # Container configuration
+│   └── index.html         # Page markup
+├── static/
+│   ├── css/app.css        # Styles on top of Tailwind
+│   └── js/                # ES modules, no build step
+├── requirements.txt       # Python dependencies
+└── Dockerfile             # Container configuration
 ```
 
 ### Backend (app.py)
 
-Flask application with the following endpoints:
-
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/` | GET | Serves the main HTML page |
-| `/api/search` | GET | Search characters across all sources |
+| `/api/search` | GET | Search or browse characters |
+| `/api/suggest` | GET | Autocomplete for tags and authors |
+| `/api/parse` | GET | Check a query without running it |
 | `/api/character/<source>/<id>` | GET | Get detailed character info |
 | `/api/card/<source>/<id>` | GET | Download character card (PNG) |
+| `/api/card/<source>/<id>/json` | GET | Download character definition (JSON) |
 | `/image/<hash>` | GET | Serve character image by hash |
-| `/api/stats` | GET | Get database statistics |
+| `/api/stats` | GET | Card counts per source and index information |
 
 #### Search API Parameters
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `q` | string | required | Search query (see the Search Syntax section of the README) |
-| `source` | string | `all` | Filter by source (chub, generic, booru, webring, char_tavern, risuai, nyaime) |
+| `q` | string | empty | Search query (see the Searching section of the README); empty = browse |
+| `mode` | string | advanced | `simple`: `q` is plain words, `"phrases"`, `-exclusions`, `*` |
+| `regex` | flag | off | `1` to treat every term of `q` as a regular expression |
+| `fields` | string | `name,author,tags` | Fields that terms without a `field:` prefix are matched against (`name`, `author`, `tags`, `content`) |
+| `source` | string | `all` | Comma-separated sources (chub, generic, booru, webring, char_tavern, risuai, nyaime) |
+| `tag`, `xtag` | repeatable | - | Tags a card must / must not have |
+| `tag_mode` | string | all | `any`: one of the `tag` values is enough |
+| `author` | repeatable | - | Exact author (any of them) |
+| `text` | string | - | Words that must be in the card text (simple syntax) |
+| `sort` | string | `best` | `best`, `new`, `old`, `name`, `popular` (when the index has popularity data) |
+| `tokens_min`, `tokens_max`, `nsfw` | - | - | Only when the index has that data (`/api/stats` -> `index.extras`) |
 | `page` | int | 1 | Page number |
 | `per_page` | int | 24 | Results per page (maximum 100) |
-| `fields` | string | `name,author,tags` | Fields that terms without a `field:` prefix are matched against (`name`, `author`, `tags`, `content`) |
-| `regex` | flag | off | `1` to treat every term as a regular expression |
 
-Errors are returned as `{"error": "..."}`: HTTP 400 for a query that cannot be parsed or an
-invalid regular expression, HTTP 504 when a search exceeds `SEARCH_TIMEOUT_MS` (default 60000).
+`tag`, `xtag`, `author` and `text` are always literal, also when `regex=1`.
 
-#### How a search is executed
+Errors are returned as `{"error": "..."}`: HTTP 400 for a query that cannot be parsed (`position` is the
+offending character), an invalid regular expression, or a search too broad to check (`"reason": "too_broad"`);
+HTTP 503 when the search index is missing or outdated (`"index": "missing" | "outdated"`); HTTP 504 when a
+search exceeds `SEARCH_TIMEOUT_MS` (default 60000).
 
-`search_query.py` parses the query into a tree and compiles it to parameterised SQL.
+#### The search index
 
-**With the search index (normal operation).** `build_search_index.py` creates `card_search_index`,
-one row per card:
+`build_search_index.py` creates `card_search_index`, one row per card:
 
 | Column | Content |
 |--------|---------|
-| `source`, `id`, `author`, `name`, `image_hash`, `added`, `tagline` | What the result list shows |
+| `k` | bigint key; `ORDER BY k DESC` is newest first (seconds of `added` in the high bits, a sequence number below) |
+| `source`, `id`, `name`, `author`, `image_hash`, `added`, `tagline` | What the result list shows |
 | `author_search` | Text that `author:` terms match (the path for Character Tavern) |
-| `tags` | One trimmed tag per line |
+| `tags_arr` | `text[]` of lower-cased, trimmed, de-duplicated tags |
 | `content` | Lower-cased card text (description, personality, scenario, greetings, examples, notes, prompts) |
+| `lexemes` | `tsvector`: every word of `content`, every CJK / Hangul / Thai character on its own, and the filter entries `t=<tag>`, `s=<source>`, `a=<author>` |
+| `popularity`, `tokens`, `nsfw` | Site metadata, where known |
 
-`name`, `author_search`, `tags` and `content` each have a `pg_trgm` GIN index, so `ILIKE`, `LIKE`
-and regex terms, and `AND`/`OR` combinations of them, are answered from the indexes. A tag term is
-a per-line regex on `tags` (`(?n)^elf$`). The big source tables are not read at all.
-The table's comment holds the layout version; an index built by older code is ignored until rebuilt.
+Indexes: unique btree on `k`; GIN on `lexemes` and on `tags_arr`; `pg_trgm` GIN on `name`, `author_search` and
+(unless `--no-substring-index`) `content`; btrees for exact authors and the name / popularity orders.
+`card_search_tags` and `card_search_authors` hold the tag and author vocabularies with counts.
 
-**Without the index (fallback).** One `SELECT` per source table, combined with `UNION ALL`. Tag and
-content terms need the `definition` JSON, which is read once per row through a `LATERAL` function
-scan. Every card of the selected sources is read, so this is only workable on a small database;
-on a full archive it takes minutes. `app.py` adjusts a few planner settings for that transaction
-so the scan at least runs in parallel.
+Two functions are created with the index:
 
-#### Example Search Response
+- `card_search_norm(text)` defines what a word is, for indexing and for querying: it lower-cases, turns
+  punctuation and symbols into spaces, drops `data:` URIs and 50+ character runs, and separates the characters
+  of scripts written without spaces. The text-search parser then only sees plain words (`simple` configuration:
+  no stemming, no stop words).
+- `card_search_words(tsquery[], bits[], ...)` answers lexeme queries. Its own settings force the GIN index and
+  keep the bitmap exact. Left to itself the planner prefers a sequential scan for common words, which would read
+  every card's lexemes.
 
-```json
-{
-  "results": [
-    {
-      "id": "123456",
-      "author": "username",
-      "name": "Character Name",
-      "image_hash": "abc123...",
-      "added": "2024-12-01T00:00:00+00:00",
-      "source": "chub"
-    }
-  ],
-  "total": 1000,
-  "page": 1,
-  "per_page": 24,
-  "pages": 42,
-  "took_ms": 180,
-  "indexed": true
-}
-```
+Card text, lexemes and the tagline are stored out of line, so a row of the table itself is a few hundred bytes.
+The table comment holds a JSON description (layout version, build date, counts, which optional parts exist);
+an index built for another layout version is rejected until rebuilt.
 
-`indexed` is `false` when the search index has not been built and the slow fallback was used.
+#### How a search is executed
 
-### Frontend (index.html)
+The rule: card text and lexemes are never used as a filter on rows. `search_query.py` parses the query into a
+tree; `search_sql.py` compiles it:
+
+1. Default fields are resolved (a field-less term becomes an OR over the selected fields), negations are pushed
+   down to the terms, and PostgreSQL classifies each content term (no word / one word / several) with
+   `card_search_norm` in one cheap round trip.
+2. The tree is cut into **leaves**, each answered by one index:
+   - conditions on name / author / tags: one ordinary scan with a boolean WHERE over inline columns;
+   - content words and prefixes, with the tag / exact-author conditions beside them and the source filter:
+     merged into one tsquery and answered through `card_search_words()`.
+3. Every leaf emits `(k, bit)`. One `GROUP BY k` ORs the bits and the tree is evaluated over that mask.
+   A query that is a single leaf skips this step.
+4. Conditions that need the text itself are **checks**: a phrase or punctuated term (its words are a leaf, the
+   exact text is the check), a CJK term, a substring or regex. They run in a second stage, only for the cards
+   the mask could not decide, reading the text once per card. If more than `SEARCH_QUICK_VERIFY` (2,000) cards
+   are left and a substring / regex term has a distinctive literal, that term is answered from the trigram
+   index on `content` instead. If more than `SEARCH_VERIFY_LIMIT` cards would have to be read, the search is
+   refused.
+5. `hits` holds only keys; the display columns are joined for the page shown. Best match ranks cards whose name
+   equals the whole query first, then cards whose name matches every term, then the rest, newest first.
+
+An empty query (browsing) reads the key index directly.
+
+### Frontend (templates/index.html, static/)
 
 Single-page application using:
-- **Tailwind CSS** (via CDN) for styling
-- **Vanilla JavaScript** for interactivity
-- Dark theme with purple accents and gradient effects
+- **Tailwind CSS** (via CDN) and `static/css/app.css`
+- **Vanilla JavaScript** ES modules, no build step
+- Dark theme with purple accents
+
+| Module | Purpose |
+|--------|---------|
+| `main.js` | Wiring; runs searches |
+| `state.js` | The search state, mirrored in the address bar; preferences in `localStorage` |
+| `api.js` | Calls to the JSON API |
+| `sidebar.js`, `suggest.js` | Filter sidebar and its autocomplete |
+| `advanced.js` | Search box, advanced query editor, syntax help, filters as query text |
+| `results.js` | Result count, active filters, card grid, pagination |
+| `modal.js` | Card details dialog |
+| `util.js` | Helpers, including `cleanCardText()` for the short previews |
 
 Features:
-- Responsive grid layout (2-6 columns based on screen size)
-- Lazy-loaded images with fallback placeholder
-- Modal for character details with tags, description, and first message
-- Pagination controls
-- Source filter dropdown
-- "Search in" toggles (Name, Author, Tags, Content), a regex toggle and a syntax cheat-sheet
-- Clickable tags in the character modal (search by tag)
-- Staggered fade-in animations for search results
-- Modal entrance animations
-- Custom styled scrollbars
-- Card hover effects with lift and glow
-
-#### Text Cleaning
-
-The frontend includes a `cleanCardText()` function that strips character card formatting from descriptions:
-- Removes `[Character(...)]` notation
-- Strips `{{user}}` and `{{char}}` placeholders
-- Cleans up JSON-style brackets and formatting
-- Converts delimiters to readable punctuation
+- Filter sidebar (sources, tag include / exclude with autocomplete, authors, card text, "search in"); a drawer on phones
+- Simple search box and an advanced query editor with insert buttons, regex switch and cheat sheet
+- Active filters as removable chips; the filters shown as query text ("Edit as query")
+- Sorting, numbered pagination, results per page
+- Card grid with lazy-loaded images, clickable tags and authors
+- Card details with every text section, previous / next, a link per card (`#/card/<source>/<id>`)
+- Every search is a URL: bookmarks, sharing and the back button work
 
 ## Database Schema
 
-The frontend queries these tables:
+The frontend reads these tables:
 
 | Source | Table | Name | Author |
 |--------|-------|------|--------|
 | chub | chub_character_def | `name` | `author` |
-| generic | generic_character_def | `name` | - |
+| generic | generic_character_def | `name` | the card's `creator` |
 | booru | booru_character_def | `name` | `author` |
 | webring | webring_character_def | `name` | `author` |
-| char_tavern | char_tavern_character_def | `path` | `path` |
+| char_tavern | char_tavern_character_def | `path` | `path` (search) / the card's `creator` (shown) |
 | risuai | risuai_character_def | card name (`definition`) | `author` |
 | nyaime | nyaime_character_def | card name (`definition`) | `author` |
 
@@ -207,6 +232,13 @@ docker compose build frontend && docker compose up -d frontend
 docker compose logs -f frontend
 ```
 
+### Tests
+```bash
+cd small_front
+python -m unittest                      # no database needed
+SEARCH_TEST_DB=1 DB_HOST=... python -m unittest test_search_db   # against a throwaway PostgreSQL, see the README
+```
+
 ### Test API directly
 ```bash
 curl "http://100.108.69.91:8080/api/search?q=test&page=1"
@@ -215,14 +247,17 @@ curl "http://100.108.69.91:8080/api/stats"
 
 ## Troubleshooting
 
-### Searches are slow or time out
+### "The search index has not been built" / "has to be rebuilt"
 - Build the search index: `docker compose exec frontend python build_search_index.py`
 - Rebuild it after the database changes or after an update that changes the index layout
-- The result line shows "search index not built" when the slow fallback is in use
+
+### A search is refused as too broad, or times out
+- A phrase, substring or regex on card text is checked against the cards themselves; add a tag, a source or a
+  rarer word, or raise `SEARCH_VERIFY_LIMIT` / `SEARCH_TIMEOUT_MS`
 
 ### Search returns no results
+- Content matches whole words (`elf*` for "elves")
 - Check database connection in logs
-- Verify the search query format
 - Test database directly with psql
 
 ### Images not loading
