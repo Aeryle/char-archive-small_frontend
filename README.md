@@ -72,7 +72,7 @@ cp .env.example .env
 | `PGADMIN_DEFAULT_EMAIL`, `PGADMIN_DEFAULT_PASSWORD` | required | Login of pgAdmin |
 | `ARCHIVE_PATH` | `./archive` | Folder on the server that contains `hashed-data/` (the card images); absolute, or relative to `docker-compose.yml` |
 | `FRONTEND_BIND`, `FRONTEND_PORT` | `0.0.0.0`, `8080` | Where the site is served over plain HTTP |
-| `SITE_ADDRESS` | `localhost` | What people type for HTTPS: the server's IP address or a domain name |
+| `SITE_ADDRESS` | `localhost` | What people type for HTTPS: the server's IP address or a domain name. The certificate is made out to it |
 | `HTTPS_BIND`, `HTTPS_PORT` | `0.0.0.0`, `8081` | Where the site is served over HTTPS, see [HTTPS](#5-https) |
 | `POSTGRES_BIND`, `POSTGRES_PORT` | `127.0.0.1`, `5432` | Where PostgreSQL is reachable from outside Docker |
 | `PGADMIN_BIND`, `PGADMIN_PORT` | `127.0.0.1`, `5050` | Where pgAdmin is reachable |
@@ -160,6 +160,10 @@ docker compose up -d --no-deps caddy       # then open https://203.0.113.7:8081
 `HTTPS_PORT` changes the port and `HTTPS_BIND` the address of the server it is opened on, see
 [step 1](#1-set-up-environment-variables). Plain HTTP stays available on `FRONTEND_PORT`; set
 `FRONTEND_BIND=127.0.0.1` to keep it to the server itself.
+
+The site answers on that port whatever address is typed; `SITE_ADDRESS` decides whom the certificate is made
+out to. If it is not the address in the browser, the certificate warning says "wrong name" and cannot be made to
+go away by installing the root certificate.
 
 **With an IP address** Caddy signs the certificate itself and **browsers warn about it**. Either accept the
 warning once in each browser, or install Caddy's root certificate on the devices that use the site:
@@ -546,7 +550,10 @@ Images are stored in `archive/hashed-data/` using MD5 hash sharding:
 ### The browser warns about the HTTPS certificate
 - Expected for an IP address: the certificate is signed by the proxy itself. Install its root certificate on the
   device or accept the warning, see [HTTPS](#5-https)
-- "Wrong name" or an empty page: `SITE_ADDRESS` in `.env` is not the address typed in the browser
+- The warning says the certificate is for another name: `SITE_ADDRESS` in `.env` is not the address typed in the
+  browser. Correct it and run `docker compose up -d --no-deps caddy`
+- An empty or one-line page instead of the site: `docker compose logs --tail 20 caddy` says why. "502" means the
+  proxy cannot reach the frontend container (`docker compose ps`)
 - With a domain name, `docker compose logs caddy` says why no certificate was issued. The usual causes: the DNS
   record does not point at this server yet, or port 443 does not reach it
 
