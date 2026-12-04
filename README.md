@@ -52,14 +52,15 @@ Single-page application using:
 - Docker Engine (20.10+)
 - Docker Compose (v2.0+)
 - PostgreSQL 14 or newer with Character Archive data (the compose file runs 16)
-- Image archive at `../archive/hashed-data/`
+- The image archive: a folder that contains `hashed-data/`. It is expected at `./archive` next to
+  `docker-compose.yml`; `ARCHIVE_PATH` in `.env` points elsewhere
 
 ## Quick Start
 
 ### 1. Set Up Environment Variables
 
-Passwords, addresses and ports are not written into `docker-compose.yml`; they come from a `.env` file next to
-it, which stays on the server and is not committed. Copy the example and fill it in:
+Passwords, addresses, ports and the archive's folder are not written into `docker-compose.yml`; they come from
+a `.env` file next to it, which stays on the server and is not committed. Copy the example and fill it in:
 
 ```bash
 cp .env.example .env
@@ -69,6 +70,7 @@ cp .env.example .env
 |----------|---------|---------|
 | `POSTGRES_PASSWORD` | required | Password of the database user `char_archive` |
 | `PGADMIN_DEFAULT_EMAIL`, `PGADMIN_DEFAULT_PASSWORD` | required | Login of pgAdmin |
+| `ARCHIVE_PATH` | `./archive` | Folder on the server that contains `hashed-data/` (the card images); absolute, or relative to `docker-compose.yml` |
 | `FRONTEND_BIND`, `FRONTEND_PORT` | `0.0.0.0`, `8080` | Where the site is served over plain HTTP |
 | `SITE_ADDRESS` | `localhost` | What people type for HTTPS: the server's IP address or a domain name |
 | `HTTPS_BIND`, `HTTPS_PORT` | `0.0.0.0`, `8081` | Where the site is served over HTTPS, see [HTTPS](#5-https) |
@@ -91,7 +93,7 @@ DB_PORT=5432                  # PostgreSQL port
 DB_NAME=char_archive          # Database name
 DB_USER=char_archive          # Database user
 DB_PASSWORD=your_password     # Database password
-ARCHIVE_PATH=/archive         # Path to archive images
+ARCHIVE_PATH=/archive         # Where the archive folder appears inside the container
 SEARCH_TIMEOUT_MS=60000       # Optional: longest a search query may run (default 60s)
 SEARCH_VERIFY_LIMIT=100000    # Optional: most cards one search may read in full (see Search Index)
 SEARCH_WORK_MEM=32MB          # Optional: memory per sort / hash step of a search
@@ -532,7 +534,8 @@ Images are stored in `archive/hashed-data/` using MD5 hash sharding:
 - Test database directly: `docker compose exec postgres psql -U char_archive -d char_archive`
 
 ### Images not loading
-- Verify archive volume is mounted correctly
+- `ARCHIVE_PATH` in `.env` must be the folder that contains `hashed-data/` (default: `./archive` next to
+  `docker-compose.yml`); after changing it run `docker compose up -d frontend`
 - Check image hash exists in `archive/hashed-data/`
 - Verify file permissions on archive folder
 
@@ -563,7 +566,7 @@ Images are stored in `archive/hashed-data/` using MD5 hash sharding:
 char-archive-small_frontend/
 ├── README.md                      # This file
 ├── docker-compose.yml             # Production Docker Compose config
-├── .env.example                   # Passwords, addresses and ports; copy to .env
+├── .env.example                   # Passwords, addresses, ports, archive folder; copy to .env
 ├── docker-compose.import.yml      # Docker Compose with DB import
 ├── caddy/Caddyfile                # HTTPS reverse proxy in front of the frontend
 ├── init-db.sh                     # Database initialization script

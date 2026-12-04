@@ -87,6 +87,7 @@ nano .env
 POSTGRES_PASSWORD=...         # choose before the first start; the import creates the database with it
 PGADMIN_DEFAULT_EMAIL=...     # pgAdmin login
 PGADMIN_DEFAULT_PASSWORD=...
+ARCHIVE_PATH=./archive        # where the archive folder is on the new server
 SITE_ADDRESS=YOUR_NEW_IP      # what people type for HTTPS: the new server's address or a domain name
 FRONTEND_PORT=8080            # plain HTTP
 HTTPS_PORT=8081               # HTTPS
@@ -207,7 +208,7 @@ docker compose exec postgres pg_dump \
 
 ### Images not loading
 - Verify `archive/` folder transferred completely
-- Check the volume mount path in `docker-compose.yml`
+- Check `ARCHIVE_PATH` in `.env`: it must be the folder that contains `hashed-data/` (default `./archive`)
 - Ensure read permissions on archive folder
 
 ### Port binding errors

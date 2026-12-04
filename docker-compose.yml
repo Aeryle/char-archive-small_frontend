@@ -1,5 +1,5 @@
-# Passwords, addresses and ports come from .env (see .env.example). A value after ":-" is
-# the default used when .env does not set the variable; passwords have no default.
+# Passwords, addresses, ports and the archive's folder come from .env (see .env.example). A
+# value after ":-" is the default used when .env does not set the variable; passwords have none.
 services:
   postgres:
     image: postgres:16-alpine
@@ -53,7 +53,8 @@ services:
       DB_PASSWORD: "${POSTGRES_PASSWORD:?set it in .env, see .env.example}"
       ARCHIVE_PATH: /archive
     volumes:
-      - ./archive:/archive:ro
+      # The archive's folder on this server (ARCHIVE_PATH in .env) appears as /archive inside.
+      - "${ARCHIVE_PATH:-./archive}:/archive:ro"
     ports:
       - "${FRONTEND_BIND:-0.0.0.0}:${FRONTEND_PORT:-8080}:5000"
     depends_on:

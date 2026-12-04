@@ -225,13 +225,13 @@ frontend:
     DB_PASSWORD: "${POSTGRES_PASSWORD:?set it in .env, see .env.example}"
     ARCHIVE_PATH: /archive
   volumes:
-    - ./archive:/archive:ro
+    - "${ARCHIVE_PATH:-./archive}:/archive:ro"
   ports:
     - "${FRONTEND_BIND:-0.0.0.0}:${FRONTEND_PORT:-8080}:5000"
 ```
 
-The password, the address and the port come from `.env` (see `.env.example`); a `caddy` service in front of it
-serves the same site over HTTPS (README, "HTTPS").
+The password, the archive's folder, the address and the port come from `.env` (see `.env.example`); a `caddy`
+service in front of it serves the same site over HTTPS (README, "HTTPS").
 
 ## Development
 
