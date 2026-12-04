@@ -231,8 +231,8 @@ frontend:
     - "${FRONTEND_BIND:-0.0.0.0}:${FRONTEND_PORT:-8080}:5000"
 ```
 
-The password, the archive's folder, the address and the port come from `.env` (see `.env.example`); a `caddy`
-service in front of it serves the same site over HTTPS (README, "HTTPS").
+The password, the archive's folder, the address and the port come from `.env` (see `.env.example`). HTTPS
+is added by a reverse proxy on the server, outside this project (README, "HTTPS").
 
 ## Development
 

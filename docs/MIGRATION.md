@@ -10,7 +10,6 @@ This guide explains how to migrate the Character Archive to another server.
 |------|---------------|-------------|
 | `docker-compose.yml` | 2KB | Docker service configuration |
 | `.env.example`, `.env` | 1KB | Passwords, addresses and ports (`.env` holds the server's own; create it from the example if there is none) |
-| `caddy/` | 1KB | HTTPS reverse proxy configuration |
 | `small_front/` | ~50KB | Frontend application code |
 | `archive/` | Varies | Character images and data files |
 | `database.dump` | ~11GB | PostgreSQL database dump |
@@ -44,7 +43,6 @@ cd /path/to/char-archive
 rsync -avz --progress \
   /mnt/char-archive/docker-compose.yml \
   /mnt/char-archive/.env.example \
-  /mnt/char-archive/caddy \
   /mnt/char-archive/small_front/ \
   /mnt/char-archive/archive/ \
   /mnt/char-archive/database.dump \
@@ -54,7 +52,7 @@ rsync -avz --progress \
 
 **Option B: Using scp**
 ```bash
-scp -r docker-compose.yml .env.example caddy/ small_front/ archive/ database.dump init-db.sh \
+scp -r docker-compose.yml .env.example small_front/ archive/ database.dump init-db.sh \
   user@new-server:/path/to/char-archive/
 ```
 
@@ -63,7 +61,7 @@ scp -r docker-compose.yml .env.example caddy/ small_front/ archive/ database.dum
 # On source server - create archive (excluding db_data)
 tar -cvzf char-archive-backup.tar.gz \
   --exclude='db_data' \
-  docker-compose.yml .env.example caddy/ small_front/ archive/ database.dump init-db.sh docs/
+  docker-compose.yml .env.example small_front/ archive/ database.dump init-db.sh docs/
 
 # Transfer the archive
 scp char-archive-backup.tar.gz user@new-server:/path/to/
@@ -88,9 +86,7 @@ POSTGRES_PASSWORD=...         # choose before the first start; the import create
 PGADMIN_DEFAULT_EMAIL=...     # pgAdmin login
 PGADMIN_DEFAULT_PASSWORD=...
 ARCHIVE_PATH=./archive        # where the archive folder is on the new server
-SITE_ADDRESS=YOUR_NEW_IP      # what people type for HTTPS: the new server's address or a domain name
-FRONTEND_PORT=8080            # plain HTTP
-HTTPS_PORT=8081               # HTTPS
+FRONTEND_PORT=8080            # plain HTTP; HTTPS comes from the server's own reverse proxy (README, "HTTPS")
 ```
 
 PostgreSQL and pgAdmin are opened on the server itself only (`127.0.0.1`) unless `POSTGRES_BIND` /
@@ -166,7 +162,7 @@ curl "http://YOUR_IP:8080/api/search?q=test"
 
 ## Quick Migration Checklist
 
-- [ ] Transfer `docker-compose.yml`, `.env.example` and `caddy/`
+- [ ] Transfer `docker-compose.yml` and `.env.example`
 - [ ] Transfer `small_front/` folder
 - [ ] Transfer `archive/` folder
 - [ ] Transfer `database.dump`
@@ -212,7 +208,7 @@ docker compose exec postgres pg_dump \
 - Ensure read permissions on archive folder
 
 ### Port binding errors
-- Check if ports 5432, 5050, 8080 and 8081 are available, or pick others in `.env`
+- Check if ports 5432, 5050 and 8080 are available, or pick others in `.env`
 - A `*_BIND` address in `.env` must be one of the server's own addresses
 - Try `0.0.0.0` (every address) or `127.0.0.1` (the server itself) instead of a specific address
 

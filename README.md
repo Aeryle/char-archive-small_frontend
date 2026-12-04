@@ -72,9 +72,7 @@ cp .env.example .env
 | `POSTGRES_PASSWORD` | required | Password of the database user `char_archive` |
 | `PGADMIN_DEFAULT_EMAIL`, `PGADMIN_DEFAULT_PASSWORD` | required | Login of pgAdmin |
 | `ARCHIVE_PATH` | `./archive` | Folder on the server that contains `hashed-data/` (the card images); absolute, or relative to `docker-compose.yml` |
-| `FRONTEND_BIND`, `FRONTEND_PORT` | `0.0.0.0`, `8080` | Where the site is served over plain HTTP |
-| `SITE_ADDRESS` | `localhost` | What people type for HTTPS: the server's IP address or a domain name. The certificate is made out to it |
-| `HTTPS_BIND`, `HTTPS_PORT` | `0.0.0.0`, `8081` | Where the site is served over HTTPS, see [HTTPS](#5-https) |
+| `FRONTEND_BIND`, `FRONTEND_PORT` | `0.0.0.0`, `8080` | Where the site is served over plain HTTP; for HTTPS see [HTTPS](#5-https) |
 | `POSTGRES_BIND`, `POSTGRES_PORT` | `127.0.0.1`, `5432` | Where PostgreSQL is reachable from outside Docker |
 | `PGADMIN_BIND`, `PGADMIN_PORT` | `127.0.0.1`, `5050` | Where pgAdmin is reachable |
 
@@ -146,52 +144,23 @@ docker compose exec frontend python build_search_index.py
 Open your browser and navigate to:
 - On the server itself: `http://localhost:8080`
 - From elsewhere: `http://<server address>:8080`
-- HTTPS: `https://<SITE_ADDRESS>:8081`, see [HTTPS](#5-https)
+- Over HTTPS: through the server's reverse proxy, see [HTTPS](#5-https)
 
 ### 5. HTTPS
 
-The `caddy` service in `docker-compose.yml` serves the frontend over HTTPS (`caddy/Caddyfile`). Tell it in `.env`
-which address people type in the browser, the server's IP address or a domain name, and start it:
+The frontend itself speaks plain HTTP. HTTPS comes from a reverse proxy that runs on the server, outside this
+project, and passes requests on to the frontend's port. With Caddy installed on the server, for example, in
+`/etc/caddy/Caddyfile`:
 
-```bash
-echo 'SITE_ADDRESS=203.0.113.7' >> .env    # your server's address
-docker compose up -d --no-deps caddy       # then open https://203.0.113.7:8081
+```
+archive.example.org {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080
+}
 ```
 
-`HTTPS_PORT` changes the port and `HTTPS_BIND` the address of the server it is opened on, see
-[step 1](#1-set-up-environment-variables). Plain HTTP stays available on `FRONTEND_PORT`; set
-`FRONTEND_BIND=127.0.0.1` to keep it to the server itself.
-
-The site answers on that port whatever address is typed; `SITE_ADDRESS` decides whom the certificate is made
-out to. If it is not the address in the browser, the certificate warning says "wrong name" and cannot be made to
-go away by installing the root certificate.
-
-**With an IP address** Caddy signs the certificate itself and **browsers warn about it**. Either accept the
-warning once in each browser, or install Caddy's root certificate on the devices that use the site:
-
-```bash
-docker compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt > caddy-root.crt
-```
-
-- Windows: `certutil -addstore -f Root caddy-root.crt` in an administrator prompt (Chrome and Edge use that store)
-- macOS: add it in Keychain Access and set it to "Always Trust"
-- Debian / Ubuntu: copy it to `/usr/local/share/ca-certificates/` and run `sudo update-ca-certificates`
-- Firefox: Settings, Privacy & Security, Certificates, View Certificates, Authorities, Import
-
-A device that trusts this root trusts every certificate signed with it, and the key that signs lies in
-`db_data/caddy/` on the server: keep that folder private. It also holds the certificates, so the root
-certificate stays the same across restarts.
-
-**With a domain name** every browser trusts the certificate and nothing has to be installed: Caddy gets it from
-Let's Encrypt and renews it by itself. Point the domain's DNS `A` record at the server's public IP address and set
-
-```bash
-SITE_ADDRESS=archive.example.org
-HTTPS_PORT=443
-```
-
-Port 443 must then reach the server from the internet. To also redirect `http://` to `https://`, add `- "80:80"`
-to the `caddy` service's ports.
+Then set `FRONTEND_BIND=127.0.0.1` in `.env` and run `docker compose up -d frontend`, so that the site is
+reachable through the proxy only. If `FRONTEND_PORT` is changed, change the port in the proxy's configuration too.
 
 The page's copy buttons (query, card link) need HTTPS or localhost: browsers offer the clipboard nowhere else.
 
@@ -548,15 +517,11 @@ Images are stored in `archive/hashed-data/` using MD5 hash sharding:
 - `docker-compose.yml` takes passwords from `.env`: copy `.env.example` to `.env` and fill them in, see
   [step 1](#1-set-up-environment-variables)
 
-### The browser warns about the HTTPS certificate
-- Expected for an IP address: the certificate is signed by the proxy itself. Install its root certificate on the
-  device or accept the warning, see [HTTPS](#5-https)
-- The warning says the certificate is for another name: `SITE_ADDRESS` in `.env` is not the address typed in the
-  browser. Correct it and run `docker compose up -d --no-deps caddy`
-- An empty or one-line page instead of the site: `docker compose logs --tail 20 caddy` says why. "502" means the
-  proxy cannot reach the frontend container (`docker compose ps`)
-- With a domain name, `docker compose logs caddy` says why no certificate was issued. The usual causes: the DNS
-  record does not point at this server yet, or port 443 does not reach it
+### HTTPS does not work
+- HTTPS is served by the server's own reverse proxy, not by this project, see [HTTPS](#5-https): look in that
+  proxy's logs
+- "502" from the proxy means it cannot reach the frontend: check `docker compose ps`, and that the port in the
+  proxy's configuration is `FRONTEND_PORT`
 
 ### Container keeps restarting
 - Check logs: `docker compose logs frontend`
@@ -576,7 +541,6 @@ char-archive-small_frontend/
 ├── docker-compose.yml             # Production Docker Compose config
 ├── .env.example                   # Passwords, addresses, ports, archive folder; copy to .env
 ├── docker-compose.import.yml      # Docker Compose with DB import
-├── caddy/Caddyfile                # HTTPS reverse proxy in front of the frontend
 ├── init-db.sh                     # Database initialization script
 ├── docs/                          # Documentation
 │   ├── MIGRATION.md               # Server migration guide
