@@ -63,8 +63,48 @@ def _asset_version(name):
     except OSError:
         return 0
 
+# Where each source keeps its cards: the table, the column holding the card's id
+# (the <id> of /card/<source>/<id>) and the column a download is named after.
+CARD_TABLES = {
+    'chub': ('chub_character_def', 'id', 'name'),
+    'generic': ('generic_character_def', 'card_data_hash', 'name'),
+    'booru': ('booru_character_def', 'id', 'name'),
+    'webring': ('webring_character_def', 'card_data_hash', 'name'),
+    'char_tavern': ('char_tavern_character_def', 'path', 'path'),
+    'risuai': ('risuai_character_def', 'id', 'id'),
+    'nyaime': ('nyaime_character_def', 'id', 'id'),
+}
+
+
+def find_card(cur, source, card_id, columns='*'):
+    """The newest stored version of the card (source, card_id), or None.
+
+    A card is identified by its source and its id there, the same pair as in its
+    address /card/<source>/<id>. Every route that shows or serves a single card
+    looks it up here, so a rule about single cards (hidden, merged into another
+    one, ...) has to be added in this function only.
+    """
+    table, id_column, _ = CARD_TABLES[source]
+    try:
+        cur.execute(f"SELECT {columns} FROM {table} WHERE {id_column} = %s ORDER BY added DESC LIMIT 1",
+                    (card_id,))
+    except psycopg2.DataError:
+        # Not a possible id for this source (text where the ids are numbers): no such card.
+        cur.connection.rollback()
+        return None
+    return cur.fetchone()
+
+
 @app.route('/')
 def index():
+    return render_template('index.html', asset_version=_asset_version)
+
+
+@app.route('/card/<source>/<path:char_id>')
+def card_page(source, char_id):
+    """The address of one card: the same page, which opens that card."""
+    if source not in CARD_TABLES:
+        abort(404)
     return render_template('index.html', asset_version=_asset_version)
 
 def _int_arg(name, default, minimum, maximum):
@@ -354,29 +394,10 @@ def get_character(source, char_id):
         conn = get_db_connection()
         cur = conn.cursor()
 
-        table_map = {
-            'chub': ('chub_character_def', 'id', 'id = %s'),
-            'generic': ('generic_character_def', 'card_data_hash', 'card_data_hash = %s'),
-            'booru': ('booru_character_def', 'id', 'id = %s'),
-            'webring': ('webring_character_def', 'card_data_hash', 'card_data_hash = %s'),
-            'char_tavern': ('char_tavern_character_def', 'path', 'path = %s'),
-            'risuai': ('risuai_character_def', 'id', 'id = %s'),
-            'nyaime': ('nyaime_character_def', 'id', 'id = %s')
-        }
-
-        if source not in table_map:
+        if source not in CARD_TABLES:
             return jsonify({'error': 'Invalid source'}), 400
 
-        table, id_col, where = table_map[source]
-
-        cur.execute(f"""
-            SELECT * FROM {table}
-            WHERE {where}
-            ORDER BY added DESC
-            LIMIT 1
-        """, (char_id,))
-
-        result = cur.fetchone()
+        result = find_card(cur, source, char_id)
 
         # What the search index holds for this card: the tags the search matches
         # (the card's own and the site's), its token count and download counter.
@@ -450,29 +471,11 @@ def download_card(source, char_id):
         conn = get_db_connection()
         cur = conn.cursor()
 
-        table_map = {
-            'chub': ('chub_character_def', 'id = %s', 'name'),
-            'generic': ('generic_character_def', 'card_data_hash = %s', 'name'),
-            'booru': ('booru_character_def', 'id = %s', 'name'),
-            'webring': ('webring_character_def', 'card_data_hash = %s', 'name'),
-            'char_tavern': ('char_tavern_character_def', 'path = %s', 'path'),
-            'risuai': ('risuai_character_def', 'id = %s', 'id'),
-            'nyaime': ('nyaime_character_def', 'id = %s', 'id')
-        }
-
-        if source not in table_map:
+        if source not in CARD_TABLES:
             return jsonify({'error': 'Invalid source'}), 400
 
-        table, where, name_col = table_map[source]
-
-        cur.execute(f"""
-            SELECT {name_col}, raw, image_hash, definition FROM {table}
-            WHERE {where}
-            ORDER BY added DESC
-            LIMIT 1
-        """, (char_id,))
-
-        result = cur.fetchone()
+        name_col = CARD_TABLES[source][2]
+        result = find_card(cur, source, char_id, f'{name_col}, raw, image_hash, definition')
         cur.close()
         conn.close()
 
@@ -556,29 +559,11 @@ def download_card_json(source, char_id):
         conn = get_db_connection()
         cur = conn.cursor()
 
-        table_map = {
-            'chub': ('chub_character_def', 'id = %s', 'name'),
-            'generic': ('generic_character_def', 'card_data_hash = %s', 'name'),
-            'booru': ('booru_character_def', 'id = %s', 'name'),
-            'webring': ('webring_character_def', 'card_data_hash = %s', 'name'),
-            'char_tavern': ('char_tavern_character_def', 'path = %s', 'path'),
-            'risuai': ('risuai_character_def', 'id = %s', 'id'),
-            'nyaime': ('nyaime_character_def', 'id = %s', 'id')
-        }
-
-        if source not in table_map:
+        if source not in CARD_TABLES:
             return jsonify({'error': 'Invalid source'}), 400
 
-        table, where, name_col = table_map[source]
-
-        cur.execute(f"""
-            SELECT {name_col}, definition FROM {table}
-            WHERE {where}
-            ORDER BY added DESC
-            LIMIT 1
-        """, (char_id,))
-
-        result = cur.fetchone()
+        name_col = CARD_TABLES[source][2]
+        result = find_card(cur, source, char_id, f'{name_col}, definition')
         cur.close()
         conn.close()
 

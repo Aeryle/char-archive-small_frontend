@@ -2,7 +2,7 @@
 
 import * as api from './api.js';
 import { initAdvanced, searchText, setQueryTexts, showQueryError, syncSearchBox } from './advanced.js';
-import { initModal, openFromHash, openFromList } from './modal.js';
+import { closeCard, initModal, openFromAddress, openFromList, pagePath, setCardList } from './modal.js';
 import {
     currentCards, hideNotice, initResults, renderActiveFilters, showFailure, showLoading, showNotice, showResults,
 } from './results.js';
@@ -13,7 +13,7 @@ import { $, escapeHtml } from './util.js';
 const SORT_LABELS = { best: 'Best match', new: 'Newest', old: 'Oldest', name: 'Name A–Z', popular: 'Most downloaded' };
 
 let pending = null;          // AbortController of the search in flight
-let checkHash = true;        // open the card named in the address once results are in
+let searched = null;         // the query string of the last search that was started
 let sorts = ['best', 'new', 'old', 'name'];
 
 function renderSorts() {
@@ -42,9 +42,10 @@ async function runSearch({ push }) {
     if (pending) pending.abort();
     const controller = pending = new AbortController();
 
-    const url = writeUrl();
-    if (push && url !== location.pathname + location.search + location.hash) history.pushState(null, '', url);
-    else history.replaceState(null, '', url);
+    const url = writeUrl(pagePath());
+    if (push && url !== location.pathname + location.search) history.pushState(null, '', url);
+    else history.replaceState(history.state, '', url);
+    searched = location.search;
 
     syncSidebar();
     renderActiveFilters();
@@ -56,10 +57,7 @@ async function runSearch({ push }) {
         if (controller !== pending) return;
         setQueryTexts(data.query, data.filters_query);
         showResults(data, { browsing: !state.q && !filterCount() });
-        if (checkHash) {
-            checkHash = false;
-            openFromHash(currentCards());
-        }
+        setCardList(currentCards());
     } catch (error) {
         if (error.name === 'AbortError' || controller !== pending) return;
         showFailure();
@@ -101,7 +99,7 @@ function init() {
         onFieldsChange: () => {
             syncAll();
             if (state.q) changed();
-            else history.replaceState(null, '', writeUrl());
+            else history.replaceState(history.state, '', writeUrl(pagePath()));
         },
     });
     initAdvanced({ onSubmit: submit });
@@ -124,7 +122,8 @@ function init() {
     $('homeLink').addEventListener('click', event => {
         if (event.ctrlKey || event.metaKey || event.shiftKey) return;
         event.preventDefault();
-        history.pushState(null, '', location.pathname);
+        closeCard({ navigate: false });
+        history.pushState(null, '', '/');
         readUrl('');
         syncAll();
         runSearch({ push: false });
@@ -139,11 +138,13 @@ function init() {
         (state.advanced ? $('queryInput') : $('searchInput')).focus();
     });
 
-    // Back / forward: the address is the state.
+    // Back / forward: the address is the state. Opening or closing a card changes only
+    // the path, and then the list behind it is still the right one.
     window.addEventListener('popstate', () => {
+        openFromAddress();
+        if (location.search === searched) return;
         readUrl();
         syncAll();
-        checkHash = true;
         runSearch({ push: false });
     });
 
@@ -151,7 +152,7 @@ function init() {
     syncAll();
     loadStats();
     runSearch({ push: false });
-    if (!location.hash) $('searchInput').focus({ preventScroll: true });
+    if ($('modal').hidden) $('searchInput').focus({ preventScroll: true });
 }
 
 init();

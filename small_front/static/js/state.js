@@ -83,8 +83,9 @@ function sameFields(a, b) {
     return a.length === b.length && a.every(f => b.includes(f));
 }
 
-// The state as an address (only what differs from the defaults).
-export function writeUrl() {
+// The state as an address (only what differs from the defaults). `path` is the page
+// it belongs to: "/" for the list, /card/<source>/<id> while a card is open.
+export function writeUrl(path = '/') {
     const params = new URLSearchParams();
     if (state.q) params.set('q', state.q);
     if (state.advanced) params.set('adv', '1');
@@ -103,7 +104,7 @@ export function writeUrl() {
     if (state.page > 1) params.set('page', String(state.page));
     if (state.perPage !== 24) params.set('pp', String(state.perPage));
     const query = params.toString();
-    return location.pathname + (query ? `?${query}` : '') + location.hash;
+    return path + (query ? `?${query}` : '');
 }
 
 // Parameters of /api/search for the current state.

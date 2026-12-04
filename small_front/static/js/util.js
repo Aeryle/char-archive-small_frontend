@@ -92,3 +92,23 @@ export function imageUrl(hash) {
 export function cardPath(source, id) {
     return `${encodeURIComponent(source)}/${String(id).split('/').map(encodeURIComponent).join('/')}`;
 }
+
+// The address of a card's page. The pair (source, id) is what identifies a card everywhere:
+// here, in /api/character/... and in /api/card/...
+export function cardUrl(source, id) {
+    return `/card/${cardPath(source, id)}`;
+}
+
+// The card an address path names, as {source, id}, or null.
+export function cardFromPath(path) {
+    if (!path.startsWith('/card/')) return null;
+    let parts;
+    try {
+        parts = path.slice('/card/'.length).split('/').map(decodeURIComponent);
+    } catch (error) {
+        return null;
+    }
+    const [source, ...rest] = parts;
+    const id = rest.join('/');
+    return source && id ? { source, id } : null;
+}

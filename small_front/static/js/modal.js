@@ -3,7 +3,7 @@
 import { character } from './api.js';
 import { addAuthor, excludeTag, includeTag } from './state.js';
 import {
-    $, cardPath, compactCount, downloadsTitle, escapeHtml, formatCount, imageUrl, sourceLabel,
+    $, cardFromPath, cardPath, cardUrl, compactCount, downloadsTitle, escapeHtml, formatCount, imageUrl, sourceLabel,
 } from './util.js';
 
 const SECTIONS = [
@@ -18,7 +18,9 @@ const SECTIONS = [
 ];
 // Sections longer than this start collapsed behind "Show all".
 const LONG_TEXT = 1200;
-const HASH_PREFIX = '#/card/';
+// Card links used to be /#/card/<source>/<id>; they still work.
+const OLD_HASH_PREFIX = '#/card/';
+const PAGE_TITLE = document.title;
 
 let cards = [];          // the result list the dialog steps through
 let position = -1;
@@ -67,6 +69,7 @@ function render(card, row) {
     const tags = cardTags(data, card.index ? card.index.tags : null);
     const path = cardPath(current.source, current.id);
     const hash = card.image_hash;
+    document.title = `${name} · ${PAGE_TITLE}`;
 
     const sections = [];
     SECTIONS.forEach(({ title, keys, open }) => {
@@ -129,14 +132,14 @@ function updateNav() {
     $('modalPrev').hidden = $('modalNext').hidden = position < 0;
 }
 
-function setHash(hash) {
-    history.replaceState(history.state, '', location.pathname + location.search + hash);
+// The address of the page as it is now: the open card's, or the list's.
+export function pagePath() {
+    return current ? cardUrl(current.source, current.id) : '/';
 }
 
 async function load(source, id, row) {
     current = { source, id };
     updateNav();
-    setHash(HASH_PREFIX + cardPath(source, id));
     $('modalContent').innerHTML = `
         <div class="flex flex-col md:flex-row gap-6 md:gap-8">
             <div class="md:w-72 md:shrink-0"><div class="skeleton rounded-xl" style="aspect-ratio: 3 / 4"></div></div>
@@ -154,13 +157,6 @@ async function load(source, id, row) {
     $('modal').scrollTop = 0;
 }
 
-// Open a card of the given result list.
-export function openFromList(list, index) {
-    cards = list;
-    position = index;
-    show(list[index].source, list[index].id, list[index]);
-}
-
 function show(source, id, row) {
     if ($('modal').hidden) {
         returnFocus = document.activeElement;
@@ -171,14 +167,40 @@ function show(source, id, row) {
     load(source, id, row);
 }
 
-export function closeCard() {
+function indexOf(card) {
+    return card ? cards.findIndex(c => c.source === card.source && String(c.id) === String(card.id)) : -1;
+}
+
+// The result list the dialog steps through with previous / next.
+export function setCardList(list) {
+    cards = list;
+    position = indexOf(current);
+    updateNav();
+}
+
+// Open a card of the given result list. It gets its own history entry, so Back closes it.
+export function openFromList(list, index) {
+    cards = list;
+    position = index;
+    show(list[index].source, list[index].id, list[index]);
+    history.pushState({ card: true }, '', pagePath() + location.search);
+}
+
+// Close the dialog. Unless told otherwise the address goes back to the list as well.
+export function closeCard({ navigate = true } = {}) {
     if ($('modal').hidden) return;
     $('modal').hidden = true;
     document.body.style.overflow = '';
+    document.title = PAGE_TITLE;
     request++;
     current = null;
-    if (location.hash.startsWith(HASH_PREFIX)) setHash('');
+    position = -1;
     if (returnFocus && document.contains(returnFocus)) returnFocus.focus();
+    if (!navigate || !cardFromPath(location.pathname)) return;
+    // Opened from the list on this page: the list is the previous history entry.
+    // Otherwise the card was the page that was loaded, and the list takes its place.
+    if (history.state && history.state.card) history.back();
+    else history.replaceState(null, '', '/' + location.search);
 }
 
 function step(delta) {
@@ -186,30 +208,32 @@ function step(delta) {
     if (position < 0 || next < 0 || next >= cards.length) return;
     position = next;
     load(cards[next].source, cards[next].id, cards[next]);
+    history.replaceState(history.state, '', pagePath() + location.search);
 }
 
-// Open the card named in the address (#/card/<source>/<id>), or close the dialog if there is none.
-export function openFromHash(list = []) {
-    if (!location.hash.startsWith(HASH_PREFIX)) {
-        closeCard();
+// Make the dialog match the address: open the card of /card/<source>/<id>, or close it.
+export function openFromAddress() {
+    if (location.hash.startsWith(OLD_HASH_PREFIX)) {
+        const old = cardFromPath('/card/' + location.hash.slice(OLD_HASH_PREFIX.length));
+        if (old) history.replaceState(null, '', cardUrl(old.source, old.id) + location.search);
+    }
+    const card = cardFromPath(location.pathname);
+    if (!card) {
+        closeCard({ navigate: false });
         return;
     }
-    const [source, ...rest] = location.hash.slice(HASH_PREFIX.length).split('/').map(decodeURIComponent);
-    const id = rest.join('/');
-    if (!source || !id) return;
-    if (current && current.source === source && current.id === id) return;
-    const index = list.findIndex(card => card.source === source && String(card.id) === id);
-    cards = list;
-    position = index;
-    show(source, id, index >= 0 ? list[index] : null);
+    if (current && current.source === card.source && current.id === card.id) return;
+    position = indexOf(card);
+    show(card.source, card.id, position >= 0 ? cards[position] : null);
 }
 
 export function initModal() {
-    $('modalClose').addEventListener('click', closeCard);
-    $('modalBackdrop').addEventListener('click', closeCard);
+    $('modalClose').addEventListener('click', () => closeCard());
     $('modal').addEventListener('click', event => {
-        // The area around the panel closes the dialog too.
-        if (!event.target.closest('.modal-panel')) closeCard();
+        // A click on the area around the panel closes the dialog. Test for that area itself:
+        // "not inside the panel" is also true of a button that removed itself while handling
+        // the click, which is how "Show all" used to close the dialog.
+        if (event.target === $('modal') || event.target === $('modalBackdrop')) closeCard();
     });
     $('modalPrev').addEventListener('click', () => step(-1));
     $('modalNext').addEventListener('click', () => step(1));
@@ -227,7 +251,8 @@ export function initModal() {
         const expand = event.target.closest('[data-expand]');
         const copy = event.target.closest('[data-copy-link]');
         if (tag || xtag || author) {
-            closeCard();
+            // The search that follows writes the address.
+            closeCard({ navigate: false });
             if (tag) includeTag(tag.dataset.tag);
             else if (xtag) excludeTag(xtag.dataset.xtag);
             else addAuthor(author.dataset.author);
@@ -239,7 +264,7 @@ export function initModal() {
                 copy.textContent = 'Copied';
                 setTimeout(() => { copy.textContent = 'Copy link'; }, 1500);
             };
-            if (navigator.clipboard) navigator.clipboard.writeText(location.href).then(done, () => {});
+            if (navigator.clipboard) navigator.clipboard.writeText(location.origin + pagePath()).then(done, () => {});
         }
     });
     $('modalContent').addEventListener('error', event => {
@@ -250,4 +275,6 @@ export function initModal() {
         placeholder.textContent = '?';
         event.target.replaceWith(placeholder);
     }, true);
+
+    openFromAddress();
 }

@@ -36,6 +36,7 @@ small_front/
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/` | GET | Serves the main HTML page |
+| `/card/<source>/<id>` | GET | The same page with that card open: the card's address |
 | `/api/search` | GET | Search or browse characters |
 | `/api/suggest` | GET | Autocomplete for tags and authors |
 | `/api/parse` | GET | Check a query without running it |
@@ -161,7 +162,7 @@ Features:
 - Active filters as removable chips; the filters shown as query text ("Edit as query")
 - Sorting, numbered pagination, results per page
 - Card grid with lazy-loaded images, clickable tags and authors
-- Card details with every text section, previous / next, a link per card (`#/card/<source>/<id>`)
+- Card details with every text section, previous / next, an address per card (`/card/<source>/<id>`; the older `#/card/...` links still work)
 - Every search is a URL: bookmarks, sharing and the back button work
 
 ## Database Schema

@@ -32,6 +32,7 @@ A Flask-based web application for searching and downloading character cards from
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/` | GET | Serves the main HTML page |
+| `/card/<source>/<id>` | GET | The same page with that card open: the card's address |
 | `/api/search` | GET | Search or browse characters |
 | `/api/suggest` | GET | Autocomplete for tags and authors |
 | `/api/parse` | GET | Check a query without running it |

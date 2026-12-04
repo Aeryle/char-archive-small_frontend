@@ -4,7 +4,7 @@ import {
     addAuthor, changed, clearFilters, excludeTag, filterCount, includeTag, removeAuthor, removeTag, state,
 } from './state.js';
 import {
-    $, cleanCardText, compactCount, downloadsTitle, escapeHtml, formatCount, imageUrl, sourceLabel,
+    $, cardUrl, cleanCardText, compactCount, downloadsTitle, escapeHtml, formatCount, imageUrl, sourceLabel,
 } from './util.js';
 
 const TAGS_ON_CARD = 4;
@@ -78,7 +78,7 @@ function cardHtml(card, index) {
     const tags = (card.tags || []).slice(0, TAGS_ON_CARD);
     return `
         <article class="card" data-index="${index}">
-            <button type="button" class="card-open" aria-label="Open ${escapeHtml(name)}">
+            <a class="card-open" href="${escapeHtml(cardUrl(card.source, card.id))}" aria-label="Open ${escapeHtml(name)}">
                 <div class="card-image">
                     ${card.image_hash
                         ? `<img src="${imageUrl(card.image_hash)}" alt="" loading="lazy" decoding="async">`
@@ -90,7 +90,7 @@ function cardHtml(card, index) {
                         ? `<span class="badge absolute bottom-2 right-2" title="${downloadsTitle(card)}">↓ ${compactCount(card.popularity)}</span>` : ''}
                 </div>
                 <h3 class="px-3 pt-3 font-semibold text-white truncate text-[0.95rem]" title="${escapeHtml(name)}">${escapeHtml(name)}</h3>
-            </button>
+            </a>
             <div class="px-3 pb-3 flex-1 flex flex-col min-w-0">
                 ${card.author
                     ? `<button type="button" class="link text-sm truncate max-w-full" data-author="${escapeHtml(card.author)}" title="Show cards by ${escapeHtml(card.author)}">${escapeHtml(card.author)}</button>`
@@ -198,6 +198,9 @@ export function initResults({ onOpenCard }) {
         } else if (author) {
             addAuthor(author.dataset.author);
         } else if (card && event.target.closest('.card-open')) {
+            // A plain click opens the dialog; Ctrl / Shift / middle click follow the link as usual.
+            if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
             openCard(Number(card.dataset.index));
         }
     });
